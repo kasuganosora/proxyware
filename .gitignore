@@ -5,3 +5,9 @@ proxyware-selected.sh
 
 # Local build output
 /proxyware-lite
+
+# Developer-only workspace override. It points at the sibling ui checkout so
+# both repositories can be edited together; it stays uncommitted so a fresh
+# clone resolves the released ui version from the module proxy instead.
+/go.work
+/go.work.sum
