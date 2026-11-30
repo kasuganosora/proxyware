@@ -1,0 +1,7 @@
+# Captured sessions can contain real traffic; never commit them.
+proxyware-sessions.json
+proxyware-sessions.har
+proxyware-selected.sh
+
+# Local build output
+/proxyware-lite

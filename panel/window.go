@@ -1,0 +1,1285 @@
+// Package panel builds the Proxyware-lite main window on top of the GoUI
+// widget set. Layout is deliberately absolute: the window is a fixed tool
+// surface, and the framework's AutoLayout is tuned for the demo gallery.
+package panel
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"proxyware-lite/capture"
+
+	ui "github.com/kasuganosora/ui"
+	"github.com/kasuganosora/ui/core"
+	"github.com/kasuganosora/ui/event"
+	uimath "github.com/kasuganosora/ui/math"
+	"github.com/kasuganosora/ui/widget"
+)
+
+const (
+	toolbarH float32 = 84 // two rows: primary actions + filters/replay/export
+	statusH  float32 = 28
+	rowH     float32 = 30
+)
+
+// On-disk paths shared by the GUI file actions and the CLI persistence flags.
+// They are overridable per Controller so tests never write into the repo.
+const (
+	DefaultSessionFile = "proxyware-sessions.json"
+	DefaultHARFile     = "proxyware-sessions.har"
+	DefaultCurlFile    = "proxyware-selected.sh"
+)
+
+var (
+	bgPage    = uimath.ColorHex("#F5F6F8")
+	bgSurface = uimath.ColorHex("#FFFFFF")
+	bgStatus  = uimath.ColorHex("#ECEEF2")
+	lineClr   = uimath.ColorHex("#DCDFE5")
+	textMain  = uimath.ColorHex("#1F2329")
+	textMuted = uimath.ColorHex("#646A73")
+	greenClr  = uimath.ColorHex("#18A058")
+	redClr    = uimath.ColorHex("#D03050")
+)
+
+// Controller owns the widget tree and the view state. All widget access runs
+// on the GUI thread; capture/replay goroutines only talk to capture.Store.
+type Controller struct {
+	tree  *core.Tree
+	cfg   *widget.Config
+	store *capture.Store
+	proxy *capture.Proxy
+
+	root        widget.Widget
+	toolbarBg   *widget.Div
+	detailBg    *widget.Div
+	statusBg    *widget.Div
+	divider     *widget.Div
+	title       *widget.Text
+	stateText   *widget.Text
+	statusText  *widget.Text
+	metaText    *widget.Text
+	metricsText *widget.Text
+	hintText    *widget.Text
+	table       *widget.Table
+	search      *widget.Input
+	toggleBtn   *widget.Button
+	clearBtn    *widget.Button
+	testBtn     *widget.Button
+	reqTab      *widget.Button
+	respTab     *widget.Button
+	filterAll   *widget.Button
+	filterErr   *widget.Button
+	filterTun   *widget.Button
+	replayBtn   *widget.Button
+	exportBtn   *widget.Button
+	textView    *widget.PlainTextView
+	hexView     *widget.HexView
+
+	// Replay editor: specify any captured session by #ID, then edit every
+	// part of the request before sending it as a new replay session.
+	replayWidgets []widget.Widget
+	rpLabels      []*widget.Text
+	rpID          *widget.Input
+	rpMethod      *widget.Input
+	rpURL         *widget.Input
+	rpHeaders     *widget.TextArea
+	rpBody        *widget.TextArea
+	rpLoad        *widget.Button
+	rpSend        *widget.Button
+	rpReset       *widget.Button
+	rpInfo        *widget.Text
+	rpFromID      int
+
+	records  []capture.Record // snapshot, oldest first
+	visible  []int            // indices into records, newest first
+	selected int              // index into records, -1 = none
+	query    string
+	quick    string // "" | "error" | "tunnel"
+	mode     string // "request" | "response"
+	view     string // "text" | "hex" | "replay"
+	message  string
+	scrollY  float32
+	messages chan string
+
+	// Hex edits are kept per (record, side) so switching tabs and frames does
+	// not discard them, and replay can pick up the edited request bytes.
+	edited    map[string][]byte
+	loadedKey string
+
+	// File actions from the second-layer capture API. The paths are fields so
+	// a test can point them at a temp dir instead of the working directory.
+	sessionFile string
+	harFile     string
+	curlFile    string
+	autoSaveOn  bool
+
+	// ex owns the widgets added in features.go (tabs, context menu, toast,
+	// splitter, diff/stats/host views).
+	ex *extras
+}
+
+// New creates the App's widget tree and returns the controller whose Layout
+// method must be installed with app.SetOnLayout.
+func New(app *ui.App, store *capture.Store, proxy *capture.Proxy) *Controller {
+	// LoadHTML is required even for a programmatic UI: it is what installs
+	// App.root, which App.Run draws every frame.
+	doc := app.LoadHTML(`<div id="root" style="width:100%; height:100%"></div>`)
+	return NewFrom(app.Tree(), app.Config(), doc.Root.Children()[0], store, proxy)
+}
+
+// NewFrom builds the same widget tree against an arbitrary tree/root pair.
+// Tests use it with an off-screen Metal window so the real frame can be
+// captured and inspected.
+func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
+	store *capture.Store, proxy *capture.Proxy) *Controller {
+
+	cfg.BgColor = bgSurface
+	cfg.TextColor = textMain
+	cfg.BorderColor = lineClr
+	cfg.FocusBorderColor = uimath.ColorHex("#0052D9")
+
+	type container interface{ AppendChild(widget.Widget) }
+	parent, ok := root.(container)
+	if !ok {
+		panic("root widget must support AppendChild")
+	}
+	if d, ok := root.(*widget.Div); ok {
+		d.SetBgColor(bgPage)
+	}
+
+	c := &Controller{
+		tree: tree, cfg: cfg,
+		store: store, proxy: proxy, root: root,
+		selected: -1, mode: "response", view: "text",
+		messages:    make(chan string, 16),
+		edited:      make(map[string][]byte),
+		sessionFile: DefaultSessionFile, harFile: DefaultHARFile,
+		curlFile: DefaultCurlFile,
+	}
+
+	c.toolbarBg = widget.NewDiv(tree, cfg)
+	c.toolbarBg.SetBgColor(bgSurface)
+	c.detailBg = widget.NewDiv(tree, cfg)
+	c.detailBg.SetBgColor(bgSurface)
+	c.statusBg = widget.NewDiv(tree, cfg)
+	c.statusBg.SetBgColor(bgStatus)
+	c.divider = widget.NewDiv(tree, cfg)
+	c.divider.SetBgColor(lineClr)
+	// Visual panels first so their backgrounds stay behind the controls.
+	for _, w := range []widget.Widget{c.toolbarBg, c.detailBg, c.statusBg, c.divider} {
+		parent.AppendChild(w)
+	}
+
+	c.title = widget.NewText(tree, "Proxyware Lite", cfg)
+	c.title.SetFontSize(16)
+	c.title.SetColor(textMain)
+	c.stateText = widget.NewText(tree, "", cfg)
+	c.stateText.SetFontSize(12)
+	c.stateText.SetColor(greenClr)
+	c.statusText = widget.NewText(tree, "", cfg)
+	c.statusText.SetFontSize(12)
+	c.statusText.SetColor(textMuted)
+	c.metaText = widget.NewText(tree, "", cfg)
+	c.metaText.SetFontSize(12)
+	c.metaText.SetColor(textMain)
+	c.metricsText = widget.NewText(tree, "", cfg)
+	c.metricsText.SetFontSize(12)
+	c.metricsText.SetColor(textMuted)
+	c.hintText = widget.NewText(tree, "", cfg)
+	c.hintText.SetFontSize(12)
+	c.hintText.SetColor(textMuted)
+
+	c.toggleBtn = widget.NewButton(tree, "暂停抓包", cfg)
+	c.clearBtn = widget.NewButton(tree, "清空", cfg)
+	c.testBtn = widget.NewButton(tree, "自测请求", cfg)
+	c.reqTab = widget.NewButton(tree, "Request", cfg)
+	c.respTab = widget.NewButton(tree, "Response", cfg)
+	c.filterAll = widget.NewButton(tree, "全部", cfg)
+	c.filterErr = widget.NewButton(tree, "仅错误", cfg)
+	c.filterTun = widget.NewButton(tree, "隧道", cfg)
+	c.replayBtn = widget.NewButton(tree, "重放", cfg)
+	c.exportBtn = widget.NewButton(tree, "导出", cfg)
+	c.search = widget.NewInput(tree, cfg)
+	// Keep this short: at 2x DPI the 244pt input clips a longer placeholder.
+	c.search.SetPlaceholder("status:4 body:hi")
+	c.search.SetClearable(true)
+
+	c.textView = widget.NewPlainTextView(tree, cfg)
+	c.hexView = widget.NewHexView(tree, cfg)
+	// The inspector pane is ~500pt wide. At 2x DPI the 16-column layout needs
+	// ~520pt to also show the ASCII column, so 8 bytes per row keeps all three
+	// columns visible instead of clipping the ASCII half.
+	c.hexView.SetBytesPerRow(8)
+	c.hexView.SetEditable(true)
+	c.hexView.OnDataChange(func(b []byte) {
+		c.rememberEdit(b)
+	})
+
+	// Replay editor. It is one of the inspector views: the others show a
+	// captured request/response or an aggregate view of all sessions.
+	newLabel := func(s string) *widget.Text {
+		lab := widget.NewText(tree, s, cfg)
+		lab.SetFontSize(12)
+		lab.SetColor(textMuted)
+		return lab
+	}
+	c.rpLabels = []*widget.Text{
+		newLabel("会话"), newLabel("方法"), newLabel("URL"),
+		newLabel("请求头 · 每行 Key: Value"), newLabel("请求体"),
+	}
+	c.rpID = widget.NewInput(tree, cfg)
+	c.rpID.SetPlaceholder("会话 #ID")
+	c.rpMethod = widget.NewInput(tree, cfg)
+	c.rpMethod.SetPlaceholder("GET")
+	c.rpURL = widget.NewInput(tree, cfg)
+	c.rpURL.SetPlaceholder("http://host/path")
+	c.rpHeaders = widget.NewTextArea(tree, cfg)
+	c.rpHeaders.SetPlaceholder("每行一个请求头，例如 Content-Type: application/json")
+	c.rpBody = widget.NewTextArea(tree, cfg)
+	c.rpBody.SetPlaceholder("请求体（留空表示无 body）")
+	c.rpLoad = widget.NewButton(tree, "载入", cfg)
+	c.rpSend = widget.NewButton(tree, "发送", cfg)
+	c.rpReset = widget.NewButton(tree, "重置", cfg)
+	c.rpInfo = newLabel("输入 #ID 载入指定请求，或点击左侧列表")
+	for _, lab := range c.rpLabels {
+		c.replayWidgets = append(c.replayWidgets, lab)
+	}
+	c.replayWidgets = append(c.replayWidgets,
+		c.rpID, c.rpMethod, c.rpURL, c.rpHeaders, c.rpBody,
+		c.rpLoad, c.rpSend, c.rpReset, c.rpInfo,
+	)
+
+	// Table hands "column width - 2*SpaceMD" to the shaper as MaxWidth, but
+	// glyph advances are physical pixels on a 2x framebuffer. Give the table
+	// its own tight-padding Config copy: fixed columns keep their width, the
+	// text gains usable room, and every other widget keeps the shared Config.
+	tableCfg := *cfg
+	tableCfg.SpaceMD = 6
+	c.table = widget.NewTable(tree, []widget.TableColumn{
+		{ColKey: "id", Title: "#", Width: 48, Align: widget.TableAlignCenter, Sorter: true},
+		{ColKey: "method", Title: "方法", Width: 130, Sorter: true},
+		{ColKey: "host", Title: "主机", Width: 190, Ellipsis: true, Sorter: true},
+		{ColKey: "path", Title: "路径", Width: 0, Ellipsis: true, Sorter: true}, // auto = remaining
+		{ColKey: "status", Title: "状态", Width: 120, Align: widget.TableAlignCenter, Sorter: true},
+		{ColKey: "size", Title: "大小", Width: 96, Align: widget.TableAlignRight, Sorter: true},
+	}, &tableCfg)
+	c.table.SetRowHeight(rowH)
+	c.table.SetStripe(true)
+	c.table.SetBordered(false)
+	c.table.SetHover(true)
+
+	for _, w := range []widget.Widget{
+		c.title, c.stateText, c.toggleBtn, c.clearBtn, c.testBtn, c.search,
+		c.filterAll, c.filterErr, c.filterTun, c.replayBtn, c.exportBtn, c.hintText,
+		c.table, c.reqTab, c.respTab,
+		c.metaText, c.metricsText, c.textView, c.hexView, c.statusText,
+	} {
+		parent.AppendChild(w)
+	}
+	for _, w := range c.replayWidgets {
+		parent.AppendChild(w)
+	}
+
+	c.initExtras(parent)
+	c.wire()
+	c.updateTabs()
+	c.refresh()
+	return c
+}
+
+func (c *Controller) wire() {
+	c.table.OnRowClick(func(ctx widget.RowEventContext) {
+		if ctx.RowIndex < 0 || ctx.RowIndex >= len(c.visible) {
+			return
+		}
+		c.selected = c.visible[ctx.RowIndex]
+		c.loadedKey = ""
+		c.updateDetail()
+		c.updateStatus()
+		// Clicking a row is another way to specify a request: keep the editor
+		// in sync with the selection instead of replaying a stale #ID.
+		if c.view == "replay" {
+			c.LoadReplayRecord(c.records[c.selected])
+		}
+		c.tree.MarkDirty(c.tree.Root())
+	})
+
+	// HexView/PlainTextView register their own wheel handlers; the Table has
+	// none, so drive its virtual scroll ourselves. Positive dy moves toward
+	// later rows, the same convention the two new library views use.
+	c.tree.AddHandler(c.table.ElementID(), event.MouseWheel, func(e *event.Event) {
+		c.scrollY += e.WheelDY * 40
+		maxScroll := float32(0)
+		if n := len(c.visible); n > 1 {
+			maxScroll = float32(n-1) * rowH
+		}
+		if c.scrollY < 0 {
+			c.scrollY = 0
+		}
+		if c.scrollY > maxScroll {
+			c.scrollY = maxScroll
+		}
+		c.table.SetScrollY(c.scrollY)
+		c.tree.MarkDirty(c.tree.Root())
+	})
+
+	c.search.OnChange(func(v string) {
+		c.query = v
+		c.refresh()
+	})
+
+	c.toggleBtn.OnClick(func() {
+		if c.proxy.Running() {
+			_ = c.proxy.Stop()
+			c.postMessage("抓包已暂停")
+		} else if err := c.proxy.Start(); err != nil {
+			c.postMessage("启动失败：" + err.Error())
+		} else {
+			c.postMessage("抓包已恢复")
+		}
+		c.updateState()
+		c.updateStatus()
+		c.tree.MarkDirty(c.tree.Root())
+	})
+
+	c.clearBtn.OnClick(func() {
+		c.store.Clear()
+		c.selected = -1
+		c.scrollY = 0
+		c.edited = make(map[string][]byte)
+		c.loadedKey = ""
+		c.table.SetScrollY(0)
+		c.postMessage("已清空会话")
+		c.refresh()
+	})
+
+	c.testBtn.OnClick(func() { c.RunSelfTest() })
+	c.replayBtn.OnClick(func() { c.RunReplay() })
+	c.exportBtn.OnClick(func() { c.RunExport() })
+
+	c.reqTab.OnClick(func() { c.setMode("request") })
+	c.respTab.OnClick(func() { c.setMode("response") })
+	c.rpLoad.OnClick(func() { c.LoadReplayFromInput() })
+	c.rpID.OnEnter(func(string) { c.LoadReplayFromInput() })
+	c.rpSend.OnClick(func() { c.RunReplayCustom() })
+	c.rpReset.OnClick(func() { c.ResetReplayEditor() })
+
+	c.filterAll.OnClick(func() { c.setQuick("") })
+	c.filterErr.OnClick(func() { c.setQuick("error") })
+	c.filterTun.OnClick(func() { c.setQuick("tunnel") })
+	c.updateState()
+}
+
+func (c *Controller) setMode(m string) {
+	if c.mode == m {
+		return
+	}
+	c.mode = m
+	c.loadedKey = ""
+	c.updateTabs()
+	c.updateDetail()
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+func (c *Controller) setView(v string) {
+	if c.view == v {
+		return
+	}
+	c.view = v
+	c.loadedKey = ""
+	c.updateTabs()
+	c.updateDetail()
+	c.refreshExtras()
+	// Opening the editor for the first time should not show an empty form:
+	// prefill it from the selected request, which the user can then specify.
+	if v == "replay" && strings.TrimSpace(c.rpURL.Value()) == "" &&
+		c.selected >= 0 && c.selected < len(c.records) {
+		c.LoadReplayRecord(c.records[c.selected])
+	}
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+func (c *Controller) setQuick(q string) {
+	if c.quick == q {
+		return
+	}
+	c.quick = q
+	c.scrollY = 0
+	c.table.SetScrollY(0)
+	c.updateTabs()
+	c.refresh()
+}
+
+func (c *Controller) postMessage(msg string) {
+	select {
+	case c.messages <- msg:
+	default:
+	}
+}
+
+// RunSelfTest exercises the real proxy pipeline in a goroutine and reports
+// the outcome through a channel drained on the GUI thread.
+func (c *Controller) RunSelfTest() {
+	if !c.proxy.Running() {
+		c.postMessage("请先在工具栏启动抓包")
+		return
+	}
+	c.postMessage("正在通过代理发送自测请求…")
+	go func() {
+		if err := c.proxy.SelfTest(); err != nil {
+			c.postMessage("自测失败：" + err.Error())
+			return
+		}
+		c.postMessage("自测完成：7 个请求已真实经过代理")
+	}()
+}
+
+// RunReplay re-sends the selected request with the bytes currently shown in
+// the Hex/Text inspector. Edits made in HexView are therefore actionable.
+func (c *Controller) RunReplay() {
+	if c.selected < 0 || c.selected >= len(c.records) {
+		c.postMessage("请先选中一条会话再重放")
+		return
+	}
+	rec := c.records[c.selected]
+	if rec.Tunnel {
+		c.postMessage("CONNECT 隧道会话无法重放（HTTPS 未解密）")
+		return
+	}
+	body := c.currentBody(true)
+	c.postMessage(fmt.Sprintf("正在重放 #%d …", rec.ID))
+	go func() {
+		id, err := c.proxy.Replay(rec, body)
+		if err != nil {
+			c.postMessage("重放失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("重放完成，已生成新会话 #%d", id))
+	}()
+}
+
+// --- specified replay -----------------------------------------------------
+
+func (c *Controller) selectedID() int {
+	if c.selected >= 0 && c.selected < len(c.records) {
+		return c.records[c.selected].ID
+	}
+	return 0
+}
+
+// LoadReplayFromInput resolves the #ID typed by the user. An empty field falls
+// back to the selected row, so the editor is usable without typing anything.
+func (c *Controller) LoadReplayFromInput() {
+	v := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(c.rpID.Value()), "#"))
+	if v == "" {
+		if c.selected < 0 || c.selected >= len(c.records) {
+			c.postMessage("请输入会话 #ID，或先在左侧选中一条会话")
+			return
+		}
+		c.LoadReplayRecord(c.records[c.selected])
+		return
+	}
+	id, err := strconv.Atoi(v)
+	if err != nil || id <= 0 {
+		c.postMessage("会话 ID 必须是正整数，例如 3")
+		return
+	}
+	r, ok := c.store.Get(id)
+	if !ok {
+		c.postMessage(fmt.Sprintf("找不到会话 #%d", id))
+		return
+	}
+	c.LoadReplayRecord(r)
+}
+
+// LoadReplayRecord fills the editor from one stored request. It does not
+// require that request to be the selected row: this is the "specify a request"
+// entry point used by the #ID field and by clicking a table row.
+func (c *Controller) LoadReplayRecord(r capture.Record) {
+	if r.Tunnel {
+		c.postMessage("CONNECT 隧道会话无法回放（HTTPS 未解密）")
+		return
+	}
+	body := r.RawBody(true)
+	// HexView edits win when the specified request is also the selected one.
+	if r.ID == c.selectedID() {
+		body = c.currentBody(true)
+	}
+	c.fillReplayEditor(capture.ReplaySpecFromRecord(r, body))
+	c.postMessage(fmt.Sprintf("已载入 #%d 的请求，可修改后点「发送」", r.ID))
+}
+
+func (c *Controller) fillReplayEditor(spec capture.ReplaySpec) {
+	c.rpFromID = spec.FromID
+	if spec.FromID > 0 {
+		c.rpID.SetValue(strconv.Itoa(spec.FromID))
+		// Keep this short: the info line shares the row with the #ID field and
+		// the load button, so a long caption gets clipped at 2x DPI.
+		c.rpInfo.SetText(fmt.Sprintf("已载入 #%d · 可修改后发送", spec.FromID))
+	} else {
+		c.rpID.SetValue("")
+		c.rpInfo.SetText("自定义请求 · 可修改后发送")
+	}
+	c.rpMethod.SetValue(spec.Method)
+	c.rpURL.SetValue(spec.URL)
+	c.rpHeaders.SetValue(formatReplayHeaders(spec.Headers))
+	c.rpBody.SetValue(string(spec.Body))
+	// The inspector header summarises the loaded spec; refresh it after the
+	// form values changed rather than waiting for the next store notification.
+	c.loadedKey = ""
+	c.updateDetail()
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+// ResetReplayEditor discards unsent edits and restores the loaded request.
+func (c *Controller) ResetReplayEditor() {
+	if c.rpFromID > 0 {
+		if r, ok := c.store.Get(c.rpFromID); ok {
+			c.LoadReplayRecord(r)
+			return
+		}
+	}
+	if c.selected >= 0 && c.selected < len(c.records) {
+		c.LoadReplayRecord(c.records[c.selected])
+		return
+	}
+	c.fillReplayEditor(capture.ReplaySpec{Method: "GET"})
+	c.postMessage("已清空回放编辑器")
+}
+
+// ReplaySpecFromEditor parses the form. Errors are surfaced as status-bar
+// messages; no session is created until the spec validates.
+func (c *Controller) ReplaySpecFromEditor() (capture.ReplaySpec, error) {
+	spec := capture.ReplaySpec{
+		Method: strings.TrimSpace(c.rpMethod.Value()),
+		URL:    strings.TrimSpace(c.rpURL.Value()),
+		Body:   []byte(c.rpBody.Value()),
+		FromID: c.rpFromID,
+	}
+	hs, err := parseReplayHeaders(c.rpHeaders.Value())
+	if err != nil {
+		return spec, err
+	}
+	spec.Headers = hs
+	return spec, spec.Validate()
+}
+
+// RunReplayCustom sends the specified request and records it as a new session.
+func (c *Controller) RunReplayCustom() {
+	spec, err := c.ReplaySpecFromEditor()
+	if err != nil {
+		c.postMessage("回放参数有误：" + err.Error())
+		return
+	}
+	c.postMessage(fmt.Sprintf("正在发送指定请求 %s %s …", spec.Method, shorten(spec.URL, 46)))
+	go func() {
+		id, err := c.proxy.ReplayCustom(spec)
+		if err != nil {
+			c.postMessage("回放失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("回放完成，已生成新会话 #%d", id))
+	}()
+}
+
+func formatReplayHeaders(hs []capture.Header) string {
+	lines := make([]string, 0, len(hs))
+	for _, h := range hs {
+		if strings.TrimSpace(h.Key) == "" {
+			continue
+		}
+		lines = append(lines, h.Key+": "+h.Value)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// parseReplayHeaders accepts one "Key: Value" per line. Blank lines and #
+// comments are skipped so a captured block can be pasted in and annotated.
+func parseReplayHeaders(s string) ([]capture.Header, error) {
+	var out []capture.Header
+	for i, raw := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		idx := strings.IndexByte(line, ':')
+		if idx <= 0 {
+			return nil, fmt.Errorf("请求头第 %d 行不是 Key: Value 格式", i+1)
+		}
+		out = append(out, capture.Header{
+			Key:   strings.TrimSpace(line[:idx]),
+			Value: strings.TrimSpace(line[idx+1:]),
+		})
+	}
+	return out, nil
+}
+
+// RunExport writes the portable JSON session log. File work happens off the
+// GUI thread; the result comes back through the message channel and a toast.
+func (c *Controller) RunExport() {
+	path := c.sessionFile
+	go func() {
+		n, err := c.store.ExportJSON(path)
+		if err != nil {
+			c.postMessage("导出失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("已导出 %d 条会话到 %s", n, path))
+	}()
+}
+
+// RunExportHAR writes a HAR 1.2 log of every captured session.
+func (c *Controller) RunExportHAR() {
+	path := c.harFile
+	go func() {
+		n, err := c.store.ExportHAR(path)
+		if err != nil {
+			c.postMessage("导出 HAR 失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("已导出 HAR（%d 条会话）到 %s", n, path))
+	}()
+}
+
+// RunImportJSON loads a session log written by RunExport (or auto-save).
+// Imported records get fresh IDs; the store's Changed signal drives refresh.
+func (c *Controller) RunImportJSON() {
+	path := c.sessionFile
+	go func() {
+		n, err := c.store.ImportJSON(path)
+		if err != nil {
+			c.postMessage("导入失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("已导入 %d 条会话（%s）", n, path))
+	}()
+}
+
+// ToggleAutoSave persists every subsequent capture to sessionFile. The state
+// lives on the Controller as well as the Store so the status line and the
+// context-menu label can reflect it without probing the Store on every frame.
+func (c *Controller) ToggleAutoSave() {
+	if c.autoSaveOn {
+		c.store.DisableAutoSave()
+		c.autoSaveOn = false
+		c.postMessage("自动保存已关闭")
+	} else {
+		if err := c.store.EnableAutoSave(c.sessionFile); err != nil {
+			c.postMessage("开启自动保存失败：" + err.Error())
+			return
+		}
+		c.autoSaveOn = true
+		c.postMessage("自动保存已开启 · " + c.sessionFile)
+	}
+	c.updateStatus()
+	if c.ex != nil {
+		c.buildContextMenu()
+	}
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+// SetSessionFile points every JSON file action at one path. If auto-save is
+// already running it is re-pointed too, so the CLI flag and the GUI menu can
+// never write two different logs at once.
+func (c *Controller) SetSessionFile(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	c.sessionFile = path
+	if c.autoSaveOn {
+		_ = c.store.EnableAutoSave(path)
+	}
+	c.updateStatus()
+}
+
+// SetCurlFile overrides the destination of "导出选中会话".
+func (c *Controller) SetCurlFile(path string) {
+	if strings.TrimSpace(path) != "" {
+		c.curlFile = path
+	}
+}
+
+// SessionFile returns the JSON log path currently used by file actions.
+func (c *Controller) SessionFile() string { return c.sessionFile }
+
+// SetAutoSaveEnabled mirrors a Store configured by the CLI flags.
+func (c *Controller) SetAutoSaveEnabled(v bool) {
+	c.autoSaveOn = v
+	if c.ex != nil {
+		c.buildContextMenu()
+	}
+	c.updateStatus()
+}
+
+// Layout is installed as App.SetOnLayout. It drains store notifications on
+// the GUI thread and then positions every widget for the current window size.
+func (c *Controller) Layout(tree *core.Tree, _ widget.Widget, w, h float32) {
+	changed := false
+	for {
+		select {
+		case <-c.store.Changed():
+			changed = true
+		case msg := <-c.messages:
+			c.message = msg
+			c.showToast(msg)
+			changed = true
+		default:
+			goto drained
+		}
+	}
+drained:
+	if changed {
+		c.refresh()
+		tree.MarkDirty(tree.Root())
+	}
+	c.place(w, h)
+	// Replay-editor fields are edited directly in the widgets; no store
+	// notification fires for a keystroke. Re-evaluating the (cheap) detail
+	// key each frame keeps the inspector header in sync with the form.
+	c.updateDetail()
+}
+
+func (c *Controller) place(w, h float32) {
+	// The draggable splitter owns this ratio; never clamp here or the painted
+	// bar and the panel edge would disagree.
+	leftW := w * 0.60
+	if c.ex != nil {
+		leftW = c.ex.leftWidth(w)
+	}
+	rightW := w - leftW
+	bodyH := h - toolbarH - statusH
+	if bodyH < 100 {
+		bodyH = 100
+	}
+
+	c.set(c.root, 0, 0, w, h)
+	c.set(c.toolbarBg, 0, 0, w, toolbarH)
+	c.set(c.divider, 0, toolbarH-1, w, 1)
+	c.set(c.detailBg, leftW, toolbarH, rightW, bodyH)
+	c.set(c.statusBg, 0, h-statusH, w, statusH)
+
+	const (
+		searchW  = 244.0
+		testW    = 96.0
+		clearW   = 72.0
+		toggleW  = 100.0
+		btnH     = 32.0
+		gap      = 8.0
+		padRight = 16.0
+	)
+	x := w - padRight - searchW
+	c.set(c.search, x, 10, searchW, btnH)
+	x -= gap + testW
+	c.set(c.testBtn, x, 10, testW, btnH)
+	x -= gap + clearW
+	c.set(c.clearBtn, x, 10, clearW, btnH)
+	x -= gap + toggleW
+	c.set(c.toggleBtn, x, 10, toggleW, btnH)
+
+	c.set(c.title, 16, 12, 150, 28)
+	stateW := x - 12 - 176
+	if stateW < 120 {
+		stateW = 120
+	}
+	c.set(c.stateText, 176, 15, stateW, 22)
+
+	// Second toolbar row: quick filters on the left, actions on the right.
+	row2Y := float32(46)
+	c.set(c.filterAll, 16, row2Y, 64, 28)
+	c.set(c.filterErr, 86, row2Y, 80, 28)
+	c.set(c.filterTun, 172, row2Y, 64, 28)
+	rx := w - padRight - 80
+	c.set(c.exportBtn, rx, row2Y, 80, 28)
+	rx -= gap + 80
+	c.set(c.replayBtn, rx, row2Y, 80, 28)
+	c.set(c.hintText, 248, row2Y+5, rx-260, 22)
+
+	c.set(c.table, 0, toolbarH, leftW, bodyH)
+
+	dx := leftW + 14
+	dw := rightW - 28
+	if dw < 200 {
+		dw = 200
+	}
+	c.set(c.reqTab, dx, toolbarH+8, 100, 28)
+	c.set(c.respTab, dx+106, toolbarH+8, 100, 28)
+	c.set(c.metaText, dx, toolbarH+84, dw, 22)
+	c.set(c.metricsText, dx, toolbarH+108, dw, 22)
+	detailY := toolbarH + 136
+	detailH := bodyH - 146
+	if detailH < 80 {
+		detailH = 80
+	}
+	// Only the active inspector gets real bounds; the other one returns early
+	// from Draw because Bounds().IsEmpty().
+	switch c.view {
+	case "hex":
+		c.set(c.hexView, dx, detailY, dw, detailH)
+		c.set(c.textView, 0, 0, 0, 0)
+	case "replay":
+		c.set(c.hexView, 0, 0, 0, 0)
+		c.set(c.textView, 0, 0, 0, 0)
+		c.placeReplay(dx, detailY, dw, detailH)
+	case "text":
+		c.set(c.textView, dx, detailY, dw, detailH)
+		c.set(c.hexView, 0, 0, 0, 0)
+	default:
+		// diff / stats / hosts own the detail rectangle themselves.
+		c.set(c.textView, 0, 0, 0, 0)
+		c.set(c.hexView, 0, 0, 0, 0)
+	}
+	if c.view != "replay" {
+		for _, w := range c.replayWidgets {
+			c.set(w, 0, 0, 0, 0)
+		}
+	}
+
+	c.set(c.statusText, 16, h-statusH+6, w-32, statusH-8)
+	if c.ex != nil {
+		c.placeExtras(w, h, leftW, dx, dw, detailY, detailH)
+	}
+}
+
+// placeReplay lays out the editable request form inside the inspector pane.
+// All of these widgets stay in the tree, so hiding them means zero bounds —
+// their Draw() then returns before emitting any command.
+func (c *Controller) placeReplay(dx, y, dw, h float32) {
+	const (
+		labelH = 20.0
+		fieldH = 30.0
+		rowGap = 38.0
+	)
+	bottom := y + h
+	L := c.rpLabels
+
+	c.set(L[0], dx, y+6, 44, labelH)
+	c.set(c.rpID, dx+48, y, 84, fieldH)
+	c.set(c.rpLoad, dx+140, y, 64, fieldH)
+	c.set(c.rpInfo, dx+214, y+6, dw-214, labelH)
+
+	y += rowGap
+	c.set(L[1], dx, y+6, 40, labelH)
+	c.set(c.rpMethod, dx+44, y, 96, fieldH)
+	c.set(L[2], dx+150, y+6, 34, labelH)
+	c.set(c.rpURL, dx+188, y, dw-188, fieldH)
+
+	y += rowGap
+	c.set(L[3], dx, y, dw, labelH)
+	y += 24
+	headersH := h * 0.26
+	if headersH < 70 {
+		headersH = 70
+	}
+	if headersH > 150 {
+		headersH = 150
+	}
+	c.set(c.rpHeaders, dx, y, dw, headersH)
+	y += headersH + 10
+	c.set(L[4], dx, y, dw, labelH)
+	y += 24
+	bodyH := bottom - y - 40
+	if bodyH < 50 {
+		bodyH = 50
+	}
+	c.set(c.rpBody, dx, y, dw, bodyH)
+	btnY := y + bodyH + 8
+	c.set(c.rpSend, dx, btnY, 88, 30)
+	c.set(c.rpReset, dx+96, btnY, 72, 30)
+}
+
+func (c *Controller) set(w widget.Widget, x, y, width, height float32) {
+	c.tree.SetLayout(w.ElementID(), core.LayoutResult{
+		Bounds: uimath.NewRect(x, y, width, height),
+	})
+}
+
+func (c *Controller) refresh() {
+	// c.selected is an index into c.records, a snapshot. Its length and order
+	// change on every capture, and MaxSessions evicts from the front, so the
+	// same index would silently point at a different session. Remember the
+	// stable record ID and resolve it again against the new snapshot.
+	prevID := c.selectedID()
+	c.records = c.store.Snapshot()
+	c.visible = c.visible[:0]
+	// The search box speaks the structured query language of capture.Filter
+	// (status:, method:, host:, body:, id:, ...). Plain text still works: it
+	// becomes the filter's free-text constraint.
+	filter := capture.ParseFilter(c.query)
+	for i := range c.records {
+		r := &c.records[i]
+		if !filter.Match(r) || !c.matchesQuick(r) {
+			continue
+		}
+		if c.ex != nil && c.ex.hostFilter != "" && r.Host != c.ex.hostFilter {
+			continue
+		}
+		c.visible = append(c.visible, i)
+	}
+	for i, j := 0, len(c.visible)-1; i < j; i, j = i+1, j-1 {
+		c.visible[i], c.visible[j] = c.visible[j], c.visible[i]
+	}
+	c.sortVisible()
+
+	// Keep exactly one cell per declared column: Table silently drops any
+	// surplus cell, so a mismatch here would shift the visible columns.
+	rows := make([][]string, 0, len(c.visible))
+	for _, idx := range c.visible {
+		r := &c.records[idx]
+		rows = append(rows, []string{
+			fmt.Sprintf("%d", r.ID),
+			r.Method,
+			r.Host,
+			r.PathLabel(),
+			r.CodeLabel(),
+			r.ShortSizeLabel(),
+		})
+	}
+	c.table.SetRows(rows)
+
+	// Resolve the remembered selection by ID, then make sure it is still
+	// visible. A filter can hide the row the inspector is showing, and a
+	// MaxSessions eviction can remove it outright; in both cases follow the
+	// first visible row (or clear the selection when nothing matches).
+	wanted := c.indexOfID(prevID)
+	inVisible := false
+	if wanted >= 0 {
+		for _, idx := range c.visible {
+			if idx == wanted {
+				inVisible = true
+				break
+			}
+		}
+	}
+	if inVisible {
+		c.selected = wanted
+	} else {
+		if len(c.visible) > 0 {
+			c.selected = c.visible[0]
+		} else {
+			c.selected = -1
+		}
+		c.loadedKey = ""
+	}
+	// The Table keeps its own highlight set. Whenever the controller is in
+	// single-selection mode, that set must describe the same row as the
+	// inspector — otherwise filtering leaves the list highlighting a row that
+	// the detail pane no longer shows. A user's multi-selection is left alone.
+	if len(c.table.SelectedRows()) <= 1 {
+		c.syncTableSelection()
+	}
+	c.updateDetail()
+	c.refreshExtras()
+	c.updateState()
+	c.updateStatus()
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+// syncTableSelection aligns the Table highlight with the inspector selection.
+// c.selected indexes c.records while the Table indexes its own (filtered,
+// sorted, newest-first) row list, so the two need an explicit translation.
+// selectRecordIndex is the single entry point for "the inspector now shows
+// this record", used by the host tree and the context menu as well as the
+// table. It keeps the Table highlight from disagreeing with the detail pane.
+func (c *Controller) selectRecordIndex(i int) {
+	if i < 0 || i >= len(c.records) {
+		return
+	}
+	c.selected = i
+	c.loadedKey = ""
+	if len(c.table.SelectedRows()) <= 1 {
+		c.syncTableSelection()
+	}
+	c.updateDetail()
+	c.updateStatus()
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+func (c *Controller) syncTableSelection() {
+	for ri, idx := range c.visible {
+		if idx == c.selected {
+			c.table.SetSelectedRows([]int{ri})
+			return
+		}
+	}
+	c.table.ClearSelection()
+}
+
+func (c *Controller) matchesQuick(r *capture.Record) bool {
+	switch c.quick {
+	case "error":
+		return r.Err != "" || strings.HasPrefix(r.Status, "4") || strings.HasPrefix(r.Status, "5")
+	case "tunnel":
+		return r.Tunnel
+	default:
+		return true
+	}
+}
+
+func (c *Controller) updateTabs() {
+	active, inactive := widget.ButtonBase, widget.ButtonOutline
+	c.reqTab.SetVariant(inactive)
+	c.respTab.SetVariant(inactive)
+	if c.mode == "request" {
+		c.reqTab.SetVariant(active)
+	} else {
+		c.respTab.SetVariant(active)
+	}
+	if c.ex != nil {
+		c.ex.viewTabs.SetValue(c.view)
+	}
+	c.filterAll.SetVariant(inactive)
+	c.filterErr.SetVariant(inactive)
+	c.filterTun.SetVariant(inactive)
+	switch c.quick {
+	case "error":
+		c.filterErr.SetVariant(active)
+	case "tunnel":
+		c.filterTun.SetVariant(active)
+	default:
+		c.filterAll.SetVariant(active)
+	}
+	if c.view == "replay" {
+		c.hintText.SetText("回放：输入 #ID 载入指定请求，改方法 / URL / 请求头 / 请求体后点「发送」")
+	} else {
+		c.hintText.SetText("过滤支持 status:4 method:POST body:token；详情区可切 Text / Hex / 对比 / 统计 / 主机")
+	}
+}
+
+func (c *Controller) updateState() {
+	if c.proxy.Running() {
+		c.toggleBtn.SetContent("暂停抓包")
+		c.stateText.SetText("● 运行中 · " + c.proxy.ListenAddr())
+		c.stateText.SetColor(greenClr)
+	} else {
+		c.toggleBtn.SetContent("开始抓包")
+		c.stateText.SetText("○ 已暂停 · " + c.proxy.ListenAddr())
+		c.stateText.SetColor(textMuted)
+	}
+}
+
+// editKey identifies one editable byte buffer. Response edits are kept too:
+// they are local to this session and do not alter the captured record.
+func editKey(id int, mode string) string {
+	return fmt.Sprintf("%d|%s", id, mode)
+}
+
+func (c *Controller) rememberEdit(b []byte) {
+	if c.selected < 0 || c.selected >= len(c.records) {
+		return
+	}
+	r := &c.records[c.selected]
+	c.edited[editKey(r.ID, c.mode)] = append([]byte(nil), b...)
+	side := "响应"
+	if c.mode == "request" {
+		side = "请求"
+	}
+	c.postMessage(fmt.Sprintf("已编辑 #%d 的%s字节（%d bytes）", r.ID, side, len(b)))
+}
+
+func (c *Controller) currentBody(request bool) []byte {
+	if c.selected < 0 || c.selected >= len(c.records) {
+		return nil
+	}
+	r := &c.records[c.selected]
+	side := "response"
+	if request {
+		side = "request"
+	}
+	if b, ok := c.edited[editKey(r.ID, side)]; ok {
+		return append([]byte(nil), b...)
+	}
+	return r.RawBody(request)
+}
+
+func (c *Controller) detailKey() string {
+	// Include the view and the snapshot size even without a selection:
+	// aggregate views (stats/hosts) must refresh when traffic changes.
+	base := fmt.Sprintf("%s|%s|%d|%d|%d", c.view, c.mode,
+		len(c.records), len(c.visible), c.store.Len())
+	// The replay header summarises the editable form, so its key must include
+	// the form values — otherwise typing a new URL or body leaves a stale
+	// summary until the next capture happens.
+	if c.view == "replay" {
+		return fmt.Sprintf("%s|replay|%d|%s|%s|%s|%s|%d", base, c.rpFromID,
+			c.rpMethod.Value(), c.rpURL.Value(), c.rpHeaders.Value(),
+			c.rpBody.Value(), c.selected)
+	}
+	if c.selected < 0 || c.selected >= len(c.records) {
+		return base
+	}
+	r := &c.records[c.selected]
+	return fmt.Sprintf("%s|%d|%s|%d|%d|%d", base, r.ID,
+		r.Status, len(r.ReqRaw), len(r.RespRaw), r.RespSize)
+}
+
+func (c *Controller) updateDetail() {
+	key := c.detailKey()
+	if key == c.loadedKey {
+		return
+	}
+	c.loadedKey = key
+	if c.extraViewsActive() {
+		switch c.view {
+		case "diff":
+			c.metaText.SetText(fmt.Sprintf("会话对比 · A=#%d  B=#%d", c.ex.diffLeft, c.ex.diffRight))
+			c.metricsText.SetText("在列表右键选择「设为对比 A / B」，逐行比较请求或响应")
+		case "stats":
+			c.metaText.SetText("流量统计 · 按状态码分布")
+			c.metricsText.SetText("状态码柱状图 + 错误 / 回放 / 流量汇总")
+		case "hosts":
+			c.metaText.SetText("按主机分组")
+			c.metricsText.SetText("点击主机行可筛选列表；点击会话行可打开详情")
+		}
+		c.metaText.SetColor(textMain)
+		c.refreshExtras()
+		c.updateStatus()
+		return
+	}
+	if c.view == "replay" {
+		source := "自定义请求"
+		if c.rpFromID > 0 {
+			source = fmt.Sprintf("载入自 #%d", c.rpFromID)
+		}
+		c.metaText.SetText("回放编辑器 · " + shorten(strings.TrimSpace(c.rpURL.Value()), 40))
+		c.metaText.SetColor(textMain)
+		c.metricsText.SetText(fmt.Sprintf("%s  ·  %s  ·  请求体 %d bytes",
+			source, strings.TrimSpace(c.rpMethod.Value()), len([]byte(c.rpBody.Value()))))
+		c.updateStatus()
+		return
+	}
+	if c.selected < 0 || c.selected >= len(c.records) {
+		c.metaText.SetText("未选中会话 · 点击左侧列表查看请求与响应")
+		c.metaText.SetColor(textMuted)
+		c.metricsText.SetText("")
+		c.textView.SetText("")
+		c.hexView.SetData(nil)
+		c.updateStatus()
+		return
+	}
+	r := &c.records[c.selected]
+	target := r.PathLabel()
+	if r.Tunnel {
+		target = ""
+	}
+	c.metaText.SetText(fmt.Sprintf("#%d  %s %s",
+		r.ID, r.Method, shorten(target, 34)))
+	c.metaText.SetColor(statusColor(r))
+	request := c.mode == "request"
+	metrics := []string{r.Host, r.StatusLabel(), r.SizeLabel(), r.DurationLabel()}
+	if r.Tunnel {
+		metrics = append(metrics, r.SchemeLabel())
+	}
+	// Surface the second-layer decode layer: the Text view shows decompressed
+	// and pretty-printed content while Hex/Replay still use the wire bytes.
+	// Keep the labels short — this line is clipped at 2x DPI on narrow panes.
+	if !request {
+		if label := r.BodyEncodingLabel(false); label != "" {
+			metrics = append(metrics, shorten(label, 10))
+		}
+		if text, _ := r.DisplayBody(false); capture.IsJSONBody(text, "") {
+			metrics = append(metrics, "JSON")
+		}
+	}
+	c.metricsText.SetText(strings.Join(metrics, "  ·  "))
+
+	var bodyText string
+	if request {
+		bodyText = r.RequestText()
+	} else {
+		bodyText = r.ResponseText()
+	}
+	c.textView.SetText(bodyText)
+
+	raw := r.RawBody(request)
+	side := "response"
+	if request {
+		side = "request"
+	}
+	if b, ok := c.edited[editKey(r.ID, side)]; ok {
+		raw = append([]byte(nil), b...)
+	}
+	c.hexView.SetData(raw)
+	c.updateStatus()
+}
+
+func (c *Controller) updateStatus() {
+	sel := "无"
+	if c.selected >= 0 && c.selected < len(c.records) {
+		sel = fmt.Sprintf("#%d", c.records[c.selected].ID)
+	}
+	var total int
+	var sum time.Duration
+	for i := range c.records {
+		total += c.records[i].RespSize
+		sum += c.records[i].Duration
+	}
+	avg := "0 ms"
+	if len(c.records) > 0 {
+		avg = fmt.Sprintf("%.1f ms", float64(sum.Microseconds())/1000/float64(len(c.records)))
+	}
+	// Keep this short: the status line is one physical row, and a long mode
+	// label pushed the trailing message past the right edge of the window.
+	mode := "HTTPS 隧道不解密"
+	extra := ""
+	if c.ex != nil {
+		if n := len(c.table.SelectedRows()); n > 1 {
+			extra += fmt.Sprintf("  ·  多选 %d", n)
+		}
+		if c.ex.hostFilter != "" {
+			extra += "  ·  主机 " + shorten(c.ex.hostFilter, 24)
+		}
+	}
+	if capture.ParseFilter(c.query).IsStructured() {
+		extra += "  ·  结构化筛选"
+	}
+	if c.autoSaveOn {
+		extra += "  ·  自动保存"
+	}
+	// An empty message used to leave a dangling separator at the end of the
+	// status line; only append it when there is something to report.
+	tail := ""
+	if strings.TrimSpace(c.message) != "" {
+		// The toast carries the full text; the status line only needs a short
+		// reminder that something happened.
+		tail = "  ·  " + shorten(c.message, 16)
+	}
+	c.statusText.SetText(fmt.Sprintf(
+		"会话 %d  ·  显示 %d  ·  选中 %s%s  ·  流量 %s  ·  平均 %s  ·  代理 %s  ·  %s  ·  %s%s",
+		len(c.records), len(c.visible), sel, extra, humanBytes(total), avg,
+		c.proxy.ListenAddr(), runLabel(c.proxy.Running()), mode, tail))
+}
+
+func humanBytes(n int) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n < 1024*1024 {
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+}
+
+func runLabel(running bool) string {
+	if running {
+		return "监听中"
+	}
+	return "已暂停"
+}
+
+func statusColor(r *capture.Record) uimath.Color {
+	if r.Err != "" || strings.HasPrefix(r.Status, "4") || strings.HasPrefix(r.Status, "5") {
+		return redClr
+	}
+	return textMain
+}
+
+// shorten clips on rune boundaries so a UTF-8 path never breaks mid-character.
+func shorten(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max-1]) + "…"
+}

@@ -1,0 +1,226 @@
+package capture
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// ReplaySpec fully describes a request to send. It is the "specified request"
+// entry point: callers are not limited to re-sending the currently selected
+// session, and every part of the request can be replaced — method, absolute
+// URL, headers and body. FromID is the session the spec was derived from (0
+// when it was typed from scratch) and is kept on the resulting Record so the
+// provenance of a replay is visible in the inspector.
+type ReplaySpec struct {
+	Method  string
+	URL     string
+	Host    string // optional Host-header override; empty = derive from URL
+	Headers []Header
+	Body    []byte
+	FromID  int
+}
+
+// ReplaySpecFromRecord turns a captured session into an editable spec. body is
+// passed separately so a host can substitute bytes edited in a hex inspector.
+// The returned spec owns its slices.
+func ReplaySpecFromRecord(r Record, body []byte) ReplaySpec {
+	return ReplaySpec{
+		Method:  r.Method,
+		URL:     replayURL(r),
+		Host:    r.Host,
+		Headers: append([]Header(nil), r.ReqHeaders...),
+		Body:    append([]byte(nil), body...),
+		FromID:  r.ID,
+	}
+}
+
+// Replay re-sends a captured plain-HTTP request and records the result as a
+// NEW session with Source "replay". body replaces the original request body,
+// which is what makes the HexView editor useful: edit the bytes, then replay.
+//
+// CONNECT sessions are rejected: this lite build never decrypts TLS, so there
+// are no plaintext request bytes to replay.
+func (p *Proxy) Replay(r Record, body []byte) (int, error) {
+	if r.Tunnel {
+		return 0, fmt.Errorf("CONNECT 隧道会话无法重放（HTTPS 未解密）")
+	}
+	return p.ReplayCustom(ReplaySpecFromRecord(r, body))
+}
+
+// ReplayID replays one stored session by ID. This is the "specified request"
+// path for callers that have no widget selection — a CLI flag, a script, or a
+// keyboard shortcut that names #N directly.
+// A nil body means "keep the captured request bytes" rather than "send an
+// empty body": the context-menu replay used to drop POST/PUT payloads.
+func (p *Proxy) ReplayID(id int, body []byte) (int, error) {
+	r, ok := p.Store.Get(id)
+	if !ok {
+		return 0, fmt.Errorf("找不到会话 #%d", id)
+	}
+	if r.Tunnel {
+		return 0, fmt.Errorf("CONNECT 隧道会话无法重放（HTTPS 未解密）")
+	}
+	if body == nil {
+		body = r.RawBody(true)
+	}
+	return p.Replay(r, body)
+}
+
+// Validate checks a spec before any network I/O so the GUI can show a useful
+// message instead of a failed request with a pending "..." row.
+func (s ReplaySpec) Validate() error {
+	method := strings.TrimSpace(s.Method)
+	if method == "" {
+		return fmt.Errorf("请求方法不能为空")
+	}
+	for _, r := range method {
+		if r > 127 || (!unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_') {
+			return fmt.Errorf("请求方法 %q 含非法字符", method)
+		}
+	}
+	u, err := url.Parse(strings.TrimSpace(s.URL))
+	if err != nil || !u.IsAbs() || u.Host == "" {
+		return fmt.Errorf("URL 必须是带主机的绝对地址（例如 http://host/path）")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("仅支持 http/https URL，得到 %q", u.Scheme)
+	}
+	// A Host override becomes req.Host verbatim. Reject CR/LF and anything
+	// that is not a bare authority, otherwise a crafted spec can inject
+	// headers into the request line.
+	// Validate the raw value, not strings.TrimSpace(s.Host): trimming first
+	// would silently accept surrounding CR/LF/tabs in a value that is supposed
+	// to be a bare authority.
+	if host := s.Host; strings.TrimSpace(host) != "" {
+		if strings.Contains(host, "://") || strings.ContainsAny(host, " \t\r\n/\\?#@") ||
+			strings.IndexFunc(host, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return fmt.Errorf("Host 覆盖值 %q 不合法", s.Host)
+		}
+	}
+	for _, h := range s.Headers {
+		k := strings.TrimSpace(h.Key)
+		if k == "" || strings.ContainsAny(k, " \t\r\n:") {
+			return fmt.Errorf("请求头名称 %q 不合法", h.Key)
+		}
+		if strings.ContainsAny(h.Value, "\r\n") {
+			return fmt.Errorf("请求头 %q 的值包含换行", k)
+		}
+	}
+	return nil
+}
+
+// ReplayCustom sends an arbitrary specified request and records it as a new
+// session. p.transport has Proxy:nil, so the hop goes straight to the origin
+// and does not re-enter the capture pipeline (which would duplicate sessions).
+// HTTPS specs are allowed: this is our own outbound TLS request, not an
+// interception of someone else's CONNECT tunnel.
+func (p *Proxy) ReplayCustom(spec ReplaySpec) (int, error) {
+	if err := spec.Validate(); err != nil {
+		return 0, err
+	}
+	method := strings.ToUpper(strings.TrimSpace(spec.Method))
+	target := strings.TrimSpace(spec.URL)
+	body := append([]byte(nil), spec.Body...)
+
+	req, err := http.NewRequest(method, target, bytes.NewReader(body))
+	if err != nil {
+		return 0, fmt.Errorf("构造重放请求失败: %w", err)
+	}
+	for _, h := range spec.Headers {
+		k := http.CanonicalHeaderKey(strings.TrimSpace(h.Key))
+		if k == "Host" || k == "Content-Length" || isHopHeader(k) {
+			continue
+		}
+		req.Header.Add(k, h.Value)
+	}
+	if strings.TrimSpace(spec.Host) != "" {
+		req.Host = strings.TrimSpace(spec.Host)
+	}
+
+	u, _ := url.Parse(target)
+	start := time.Now()
+	rec := &Record{
+		StartedAt:  start,
+		Method:     method,
+		URL:        target,
+		Host:       u.Host,
+		Path:       u.RequestURI(),
+		Scheme:     u.Scheme,
+		Status:     "...",
+		ReqHeaders: flattenHeaders(req.Header),
+		ReqBody:    sanitizeBody(body),
+		ReqRaw:     append([]byte(nil), body...),
+		ReqTrunc:   len(body) > MaxBodyBytes,
+		ReqSize:    len(body),
+		Source:     "replay",
+		ReplayOf:   spec.FromID,
+	}
+	id := p.Store.Add(rec)
+
+	resp, err := p.transport.RoundTrip(req)
+	if err != nil {
+		msg := err.Error()
+		p.Store.Complete(id, func(x *Record) {
+			x.Status = "ERR"
+			x.Err = msg
+			x.RespBody = msg
+			x.Duration = time.Since(start)
+		})
+		return id, fmt.Errorf("重放请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, trunc := readPreview(resp.Body, MaxBodyBytes)
+	captured := previewBytes(raw, trunc, MaxBodyBytes)
+	full := int(resp.ContentLength)
+	if full < len(raw) {
+		full = len(raw)
+	}
+	p.Store.Complete(id, func(x *Record) {
+		x.Status = fmt.Sprintf("%d", resp.StatusCode)
+		x.Reason = http.StatusText(resp.StatusCode)
+		x.Duration = time.Since(start)
+		x.RespHeaders = flattenHeaders(resp.Header)
+		x.RespBody = sanitizeBody(captured)
+		x.RespRaw = append([]byte(nil), captured...)
+		x.RespTrunc = trunc
+		x.RespSize = full
+	})
+	return id, nil
+}
+
+func replayURL(r Record) string {
+	if u, err := url.Parse(r.URL); err == nil && u.IsAbs() && u.Host != "" {
+		return u.String()
+	}
+	scheme := r.Scheme
+	if scheme == "" {
+		scheme = "http"
+	}
+	host := r.Host
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	path := r.Path
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return scheme + "://" + host + path
+}
+
+func isHopHeader(k string) bool {
+	for _, h := range hopByHop {
+		if strings.EqualFold(k, h) {
+			return true
+		}
+	}
+	return false
+}

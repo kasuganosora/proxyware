@@ -1,0 +1,544 @@
+package panel
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+
+	"proxyware-lite/capture"
+
+	"github.com/kasuganosora/ui/widget"
+)
+
+// extras holds the "first layer" widgets: controls that already existed in
+// the UI library and only needed a host to wire them up. Keeping them in one
+// struct leaves the original window.go layout logic readable.
+type extras struct {
+	viewTabs  *widget.Tabs
+	ctxMenu   *widget.ContextMenu
+	toast     *widget.Notification
+	splitter  *widget.Splitter
+	diff      *widget.DiffView
+	plot      *widget.Plot
+	statsText *widget.Text
+	hostTree  *widget.Tree
+	hostInfo  *widget.Text
+	all       []widget.Widget
+
+	sortKey    string
+	sortDesc   bool
+	splitRatio float32
+	diffLeft   int
+	diffRight  int
+	hostFilter string
+	menuRecord int
+	toastX     float32
+	toastY     float32
+}
+
+type appendable interface{ AppendChild(widget.Widget) }
+
+func (c *Controller) initExtras(parent appendable) {
+	cfg, tree := c.cfg, c.tree
+	e := &extras{splitRatio: 0.60}
+
+	e.viewTabs = widget.NewTabs(tree, []widget.TabPanel{
+		{Value: "text", Label: "Text"},
+		{Value: "hex", Label: "Hex"},
+		{Value: "replay", Label: "回放"},
+		{Value: "diff", Label: "对比"},
+		{Value: "stats", Label: "统计"},
+		{Value: "hosts", Label: "主机"},
+	}, cfg)
+	e.viewTabs.OnChange(func(v string) { c.setView(v) })
+
+	e.ctxMenu = widget.NewContextMenu(tree, cfg)
+	e.ctxMenu.SetWidth(208)
+
+	e.toast = widget.NewNotification(tree, "提示", "", cfg)
+	e.toast.Close() // starts visible by default; a toast must wait for Show()
+	e.toast.SetDuration(2800)
+	e.toast.SetWidth(300)
+
+	e.splitter = widget.NewSplitter(tree, cfg)
+	e.splitter.SetDirection(widget.SplitterHorizontal)
+	e.splitter.SetMinRatio(0.35)
+	e.splitter.SetMaxRatio(0.78)
+	e.splitter.SetRatio(e.splitRatio)
+	e.splitter.OnRatioChange(func(r float32) { e.splitRatio = r })
+	// A full-body splitter would swallow every table click. Only the 16px
+	// strip around the painted divider is hittable; everything else falls
+	// through to the widgets underneath.
+	e.splitter.SetHitTestFunc(func(lx, ly float32) bool {
+		b := e.splitter.Bounds()
+		return math.Abs(float64(lx-b.Width*e.splitter.Ratio())) <= 8
+	})
+
+	e.diff = widget.NewDiffView(tree, cfg)
+	e.plot = widget.NewPlot(tree, cfg)
+	e.statsText = widget.NewText(tree, "", cfg)
+	e.statsText.SetFontSize(12)
+	e.statsText.SetColor(textMuted)
+	e.hostInfo = widget.NewText(tree, "", cfg)
+	e.hostInfo.SetFontSize(12)
+	e.hostInfo.SetColor(textMuted)
+	e.hostTree = widget.NewTree(tree, cfg)
+	e.hostTree.SetItemHeight(28)
+
+	e.all = []widget.Widget{
+		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
+		e.splitter, e.ctxMenu, e.toast,
+	}
+	for _, w := range e.all {
+		parent.AppendChild(w)
+	}
+	c.ex = e
+	c.wireExtras()
+}
+
+func (c *Controller) wireExtras() {
+	e := c.ex
+	// --- header sorting ---
+	// Table sorts its own row strings; the controller sorts c.visible with the
+	// identical comparator so row index -> record index stays valid.
+	c.table.OnSortChange(func(info widget.SortInfo) {
+		e.sortKey = info.SortBy
+		e.sortDesc = info.Descending
+		c.refresh()
+	})
+	c.table.SetSelectionEnabled(true)
+	c.table.OnSelectionChange(func([]int) { c.updateStatus() })
+
+	// --- right-click menu ---
+	c.table.OnRowContextMenu(func(ctx widget.RowEventContext) {
+		if ctx.RowIndex < 0 || ctx.RowIndex >= len(c.visible) {
+			return
+		}
+		idx := c.visible[ctx.RowIndex]
+		e.menuRecord = c.records[idx].ID
+		// Rebuild before showing: the auto-save entry is a toggle whose label
+		// depends on current state, and ClearItems also resets stale highlight.
+		c.buildContextMenu()
+		x, y := c.clampMenuPosition(ctx.GlobalX, ctx.GlobalY)
+		e.ctxMenu.Show(x, y)
+		c.tree.MarkDirty(c.tree.Root())
+	})
+	c.buildContextMenu()
+
+	// --- host tree ---
+	e.hostTree.OnSelect(func(n *widget.TreeNode) {
+		switch {
+		case strings.HasPrefix(n.Key, "host:"):
+			host := strings.TrimPrefix(n.Key, "host:")
+			if e.hostFilter == host {
+				e.hostFilter = ""
+			} else {
+				e.hostFilter = host
+			}
+			c.refresh()
+		case strings.HasPrefix(n.Key, "rec:"):
+			id, err := strconv.Atoi(strings.TrimPrefix(n.Key, "rec:"))
+			if err == nil {
+				if i := c.indexOfID(id); i >= 0 {
+					c.selectRecordIndex(i)
+				}
+			}
+		}
+	})
+}
+
+// buildContextMenu recreates the row menu from scratch. It runs on every open
+// and whenever auto-save toggles, because the last entry is a stateful label.
+// The file actions expose the second-layer capture API (HAR export, JSON
+// import, persistence) without adding another toolbar row.
+func (c *Controller) buildContextMenu() {
+	e := c.ex
+	if e == nil {
+		return
+	}
+	m := e.ctxMenu
+	m.ClearItems()
+	item := func(label string, fn func()) {
+		m.AddItem(widget.ContextMenuItem{Label: label, OnClick: fn})
+	}
+	item("复制 URL", func() { c.copyText(c.menuRecordURL(), "URL") })
+	item("复制 cURL", func() { c.copyText(c.menuRecordCurl(), "cURL 命令") })
+	item("重放此请求", func() { c.replayRecord(e.menuRecord) })
+	item("导出选中会话", func() { c.exportSelected() })
+	item("查看 Hex", func() {
+		if i := c.indexOfID(e.menuRecord); i >= 0 {
+			c.selectRecordIndex(i)
+			c.setView("hex")
+		}
+	})
+	m.AddDivider()
+	item("设为对比 A（左）", func() { e.diffLeft = e.menuRecord; c.setView("diff") })
+	item("设为对比 B（右）", func() { e.diffRight = e.menuRecord; c.setView("diff") })
+	m.AddDivider()
+	item("导出 HAR（全部）", func() { c.RunExportHAR() })
+	item("导入会话 JSON", func() { c.RunImportJSON() })
+	autoLabel := "开启自动保存"
+	if c.autoSaveOn {
+		autoLabel = "关闭自动保存"
+	}
+	item(autoLabel, func() { c.ToggleAutoSave() })
+}
+
+// clampMenuPosition keeps a tall menu inside the window. The menu paints at
+// its own x/y (not at its layout bounds), so the host must do this itself.
+func (c *Controller) clampMenuPosition(x, y float32) (float32, float32) {
+	rect := c.ex.ctxMenu.MenuRect()
+	node := c.tree.Get(c.root.ElementID())
+	if node == nil {
+		return x, y
+	}
+	root := node.Layout().Bounds
+	if root.Width <= 0 || root.Height <= 0 {
+		return x, y
+	}
+	const margin float32 = 8
+	if x+rect.Width > root.Width-margin {
+		x = root.Width - rect.Width - margin
+	}
+	if y+rect.Height > root.Height-margin {
+		y = root.Height - rect.Height - margin
+	}
+	if x < margin {
+		x = margin
+	}
+	if y < margin {
+		y = margin
+	}
+	return x, y
+}
+
+func (c *Controller) indexOfID(id int) int {
+	for i := range c.records {
+		if c.records[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (c *Controller) menuRecord() *capture.Record {
+	for i := range c.records {
+		if c.records[i].ID == c.ex.menuRecord {
+			return &c.records[i]
+		}
+	}
+	return nil
+}
+
+func (c *Controller) menuRecordURL() string {
+	if r := c.menuRecord(); r != nil {
+		return r.AbsoluteURL()
+	}
+	return ""
+}
+
+func (c *Controller) menuRecordCurl() string {
+	if r := c.menuRecord(); r != nil {
+		return r.CurlCommand()
+	}
+	return ""
+}
+
+func (c *Controller) copyText(text, what string) {
+	if text == "" {
+		c.postMessage("没有可复制的" + what)
+		return
+	}
+	if c.cfg.Platform == nil {
+		c.postMessage("当前环境无剪贴板，" + what + "：" + shorten(text, 60))
+		return
+	}
+	c.cfg.Platform.SetClipboardText(text)
+	c.postMessage("已复制" + what)
+}
+
+func (c *Controller) replayRecord(id int) {
+	i := c.indexOfID(id)
+	if i < 0 {
+		c.postMessage("会话已不存在")
+		return
+	}
+	rec := c.records[i]
+	if rec.Tunnel {
+		c.postMessage("CONNECT 隧道会话无法重放（HTTPS 未解密）")
+		return
+	}
+	// Send the captured request bytes, not an empty body. If this record is
+	// also the one open in the Hex inspector, its edited bytes win — the same
+	// rule the replay editor uses.
+	body := rec.RawBody(true)
+	if rec.ID == c.selectedID() {
+		body = c.currentBody(true)
+	}
+	c.postMessage(fmt.Sprintf("正在重放 #%d …", id))
+	go func() {
+		nid, err := c.proxy.ReplayID(id, body)
+		if err != nil {
+			c.postMessage("重放失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("重放完成，已生成新会话 #%d", nid))
+	}()
+}
+
+func (c *Controller) exportSelected() {
+	rows := c.table.SelectedRows()
+	ids := make([]int, 0, len(rows))
+	for _, ri := range rows {
+		if ri >= 0 && ri < len(c.visible) {
+			ids = append(ids, c.records[c.visible[ri]].ID)
+		}
+	}
+	if len(ids) == 0 {
+		c.postMessage("请先选中会话（Ctrl/Cmd 或 Shift 可多选）")
+		return
+	}
+	path := c.curlFile
+	go func() {
+		n, err := c.store.ExportCurl(path, ids)
+		if err != nil {
+			c.postMessage("导出失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("已导出 %d 条选中会话到 %s", n, path))
+	}()
+}
+
+// --- sorting --------------------------------------------------------------
+
+var tableKeys = []string{"id", "method", "host", "path", "status", "size"}
+
+func (c *Controller) cellValue(r *capture.Record, key string) string {
+	switch key {
+	case "id":
+		return fmt.Sprintf("%d", r.ID)
+	case "method":
+		return r.Method
+	case "host":
+		return r.Host
+	case "path":
+		return r.PathLabel()
+	case "status":
+		return r.CodeLabel()
+	case "size":
+		return r.ShortSizeLabel()
+	}
+	return ""
+}
+
+// sortVisible applies the same ordering Table used for its own row strings.
+func (c *Controller) sortVisible() {
+	e := c.ex
+	if e == nil || e.sortKey == "" {
+		return
+	}
+	col := -1
+	for i, k := range tableKeys {
+		if k == e.sortKey {
+			col = i
+			break
+		}
+	}
+	if col < 0 {
+		return
+	}
+	key := e.sortKey
+	desc := e.sortDesc
+	sort.SliceStable(c.visible, func(i, j int) bool {
+		a := c.cellValue(&c.records[c.visible[i]], key)
+		b := c.cellValue(&c.records[c.visible[j]], key)
+		if desc {
+			return a > b
+		}
+		return a < b
+	})
+}
+
+// --- layout ---------------------------------------------------------------
+
+// leftWidth derives the divider position from the draggable splitter ratio.
+// The Splitter's min/max are set to the same bounds, so the painted bar and
+// the actual panel edge cannot drift apart.
+func (e *extras) leftWidth(w float32) float32 {
+	return w * e.splitRatio
+}
+
+func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32) {
+	e := c.ex
+	if e == nil {
+		return
+	}
+	bodyH := h - toolbarH - statusH
+	c.set(e.splitter, 0, toolbarH, w, bodyH)
+	// Re-sync after a resize: the ratio is authoritative, not a stale bar x.
+	e.splitter.SetRatio(e.splitRatio)
+
+	c.set(e.viewTabs, dx, toolbarH+40, dw, 38)
+
+	// Bottom-left, never top-right: the old position (w-316, toolbarH+10)
+	// covered the Response button, the inspector tabs and the info header.
+	// A transient toast may overlap inert content, but it must not sit on top
+	// of a control the user is about to click.
+	const toastW, toastH float32 = 300, 80
+	x, y := float32(16), h-statusH-toastH-12
+	if x+toastW > w-12 {
+		x = w - toastW - 12
+	}
+	if x < 12 {
+		x = 12
+	}
+	if y < toolbarH+8 {
+		y = toolbarH + 8
+	}
+	if e.toastX != x || e.toastY != y {
+		e.toast.SetPosition(x, y)
+		e.toastX, e.toastY = x, y
+	}
+
+	// Views that own the detail rectangle. Everything inactive gets zero
+	// bounds so its Draw() returns before emitting a command.
+	hide := func(list ...widget.Widget) {
+		for _, item := range list {
+			c.set(item, 0, 0, 0, 0)
+		}
+	}
+	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo)
+	switch c.view {
+	case "diff":
+		c.set(e.diff, dx, detailY, dw, detailH)
+	case "stats":
+		c.set(e.plot, dx, detailY, dw, detailH*0.55)
+		c.set(e.statsText, dx, detailY+detailH*0.55+8, dw, 24)
+	case "hosts":
+		c.set(e.hostInfo, dx, detailY, dw, 22)
+		c.set(e.hostTree, dx, detailY+28, dw, detailH-28)
+	}
+}
+
+// --- data for the new views -----------------------------------------------
+
+func (c *Controller) refreshExtras() {
+	e := c.ex
+	if e == nil {
+		return
+	}
+	switch c.view {
+	case "diff":
+		a := c.recordTextByID(e.diffLeft)
+		b := c.recordTextByID(e.diffRight)
+		if e.diffLeft == 0 {
+			a = "在会话列表右键选择「设为对比 A」"
+		}
+		if e.diffRight == 0 {
+			b = "在会话列表右键选择「设为对比 B」"
+		}
+		e.diff.SetTexts(a, b)
+	case "stats":
+		st := c.store.Stats()
+		bars := []float32{
+			float32(st.ByStatus["2xx"]), float32(st.ByStatus["3xx"]),
+			float32(st.ByStatus["4xx"]), float32(st.ByStatus["5xx"]),
+			float32(st.ByStatus["TUNNEL"]),
+		}
+		e.plot.SetBars(bars)
+		// Spread the summary over the three available lines. One long Text
+		// line clipped at ~45 characters at 2x DPI, dropping the traffic and
+		// latency figures entirely from the real frame.
+		c.metaText.SetText(fmt.Sprintf("流量统计 · 共 %d 条会话", st.Total))
+		// Duration.String() would print "29.948333ms"; one decimal is enough
+		// for a status line and keeps the row from being clipped.
+		avg := fmt.Sprintf("%.1f ms", float64(st.AvgDuration.Microseconds())/1000)
+		c.metricsText.SetText(fmt.Sprintf("错误 %d · 回放 %d · 下行 %s · 平均 %s",
+			st.Errors, st.Replays, humanBytes(int(st.BytesIn)), avg))
+		e.statsText.SetText(fmt.Sprintf(
+			"2xx %d · 3xx %d · 4xx %d · 5xx %d · 隧道 %d",
+			st.ByStatus["2xx"], st.ByStatus["3xx"], st.ByStatus["4xx"],
+			st.ByStatus["5xx"], st.ByStatus["TUNNEL"]))
+	case "hosts":
+		c.rebuildHostTree()
+	}
+}
+
+func (c *Controller) rebuildHostTree() {
+	e := c.ex
+	byHost := map[string][]int{}
+	var hosts []string
+	for i := range c.records {
+		r := &c.records[i]
+		if _, ok := byHost[r.Host]; !ok {
+			hosts = append(hosts, r.Host)
+		}
+		byHost[r.Host] = append(byHost[r.Host], i)
+	}
+	sort.Strings(hosts)
+	roots := make([]*widget.TreeNode, 0, len(hosts))
+	for _, host := range hosts {
+		children := make([]*widget.TreeNode, 0, len(byHost[host]))
+		for _, i := range byHost[host] {
+			r := &c.records[i]
+			children = append(children, &widget.TreeNode{
+				Key:   fmt.Sprintf("rec:%d", r.ID),
+				Label: fmt.Sprintf("#%d  %s %s  %s", r.ID, r.Method, shorten(r.PathLabel(), 22), r.CodeLabel()),
+			})
+		}
+		roots = append(roots, &widget.TreeNode{
+			Key:      "host:" + host,
+			Label:    fmt.Sprintf("%s  (%d)", host, len(children)),
+			Children: children,
+			Expanded: true,
+		})
+	}
+	e.hostTree.SetRoots(roots)
+	filter := e.hostFilter
+	if filter == "" {
+		filter = "全部主机"
+	}
+	e.hostInfo.SetText("按主机分组 · 当前筛选：" + filter + "  ·  点击主机可切换筛选")
+}
+
+func (c *Controller) recordTextByID(id int) string {
+	for i := range c.records {
+		if c.records[i].ID == id {
+			r := &c.records[i]
+			if c.mode == "request" {
+				return r.RequestText()
+			}
+			return r.ResponseText()
+		}
+	}
+	return ""
+}
+
+// showToast is called on the GUI thread when a message is drained.
+func (c *Controller) showToast(msg string) {
+	if c.ex == nil || msg == "" {
+		return
+	}
+	c.ex.toast.SetTitle("Proxyware Lite")
+	// The 300pt panel fits roughly 18 CJK glyphs on one line; a longer
+	// message is clipped mid-sentence instead of reading as a complete hint.
+	c.ex.toast.SetContent(shorten(msg, 18))
+	if strings.Contains(msg, "失败") || strings.Contains(msg, "无法") {
+		c.ex.toast.SetTheme(widget.NotificationThemeError)
+	} else {
+		c.ex.toast.SetTheme(widget.NotificationThemeSuccess)
+	}
+	c.ex.toast.Show()
+}
+
+// hideInactiveInspectors is kept as a single place for view visibility so
+// place() and updateDetail() cannot disagree about which surface is active.
+func (c *Controller) extraViewsActive() bool {
+	switch c.view {
+	case "diff", "stats", "hosts":
+		return true
+	}
+	return false
+}
