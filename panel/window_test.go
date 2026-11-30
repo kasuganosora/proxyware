@@ -19,6 +19,7 @@ import (
 	"github.com/kasuganosora/ui/font"
 	"github.com/kasuganosora/ui/font/atlas"
 	"github.com/kasuganosora/ui/font/textrender"
+	"github.com/kasuganosora/ui/layout"
 	"github.com/kasuganosora/ui/platform"
 	"github.com/kasuganosora/ui/render"
 	imagecapture "github.com/kasuganosora/ui/render/capture"
@@ -465,4 +466,88 @@ func distinctColors(img *image.RGBA) int {
 		}
 	}
 	return len(seen)
+}
+
+// TestCSSFrameDrivesMainLayout proves the frame geometry really comes from the
+// HTML+CSS engine and not from the old hardcoded constants: CSS computes the
+// 84/688/28 row split and the 60% column, PostLayout then follows those bounds.
+func TestCSSFrameDrivesMainLayout(t *testing.T) {
+	tree := core.NewTree()
+	cfg := widget.DefaultConfig()
+	store := localcapture.NewStore()
+	proxy := localcapture.NewProxy("127.0.0.1:0", store)
+	c, root := newController(t, tree, cfg, store, proxy)
+
+	if c.frame == nil {
+		t.Fatal("controller has no CSS frame skeleton")
+	}
+	// The two inspector surfaces come from the declarative HTML tags.
+	if c.hexView != c.frame.hex || c.textView != c.frame.text {
+		t.Fatal("inspector views are not the <hexview>/<plaintextview> elements")
+	}
+	if got := c.hexView.BytesPerRow(); got != 8 {
+		t.Errorf("bytes-per-row attribute lost: got %d, want 8", got)
+	}
+	if !c.hexView.Editable() {
+		t.Error("editable attribute lost")
+	}
+	if c.toolbarBg != c.frame.toolbar || c.detailBg != c.frame.detail || c.statusBg != c.frame.status {
+		t.Error("panel backgrounds are not the CSS-owned frame containers")
+	}
+
+	c.Layout(tree, root, 1280, 800)
+	checks := []struct {
+		name string
+		got  frameDims
+		want frameDims
+	}{
+		{"toolbar", dimsOf(tree, c.frame.toolbar), frameDims{0, 0, 1280, 84}},
+		{"body", dimsOf(tree, c.frame.body), frameDims{0, 84, 1280, 688}},
+		{"left", dimsOf(tree, c.frame.left), frameDims{0, 84, 768, 688}},
+		{"detail", dimsOf(tree, c.frame.detail), frameDims{768, 84, 512, 688}},
+		{"status", dimsOf(tree, c.frame.status), frameDims{0, 772, 1280, 28}},
+		{"table follows CSS body", dimsOf(tree, c.table), frameDims{0, 84, 768, 688}},
+		{"inspector form box", dimsOf(tree, c.frame.form), frameDims{782, 220, 484, 542}},
+		{"text view follows form box", dimsOf(tree, c.textView), frameDims{782, 220, 484, 542}},
+	}
+	for _, ck := range checks {
+		near(t, ck.name+" X", ck.got.x, ck.want.x)
+		near(t, ck.name+" Y", ck.got.y, ck.want.y)
+		near(t, ck.name+" W", ck.got.w, ck.want.w)
+		near(t, ck.name+" H", ck.got.h, ck.want.h)
+	}
+
+	if st := c.frame.toolbar.Style(); st.Height.Amount != 84 {
+		t.Errorf("toolbar CSS height = %v, want 84px", st.Height.Amount)
+	}
+	if st := c.frame.left.Style(); st.Width.Unit != layout.UnitPercent {
+		t.Errorf("left column CSS width unit = %v, want percent", st.Width.Unit)
+	} else {
+		near(t, "left column CSS width", st.Width.Amount, 60)
+	}
+
+	// Dragging the splitter changes the CSS declaration, not a Go constant.
+	c.ex.splitRatio = 0.70
+	c.Layout(tree, root, 1280, 800)
+	near(t, "left column after ratio change", c.frame.left.Bounds().Width, 896)
+	near(t, "table follows ratio change", c.table.Bounds().Width, 896)
+	near(t, "detail fills the rest", c.frame.detail.Bounds().Width, 384)
+}
+
+type frameDims struct{ x, y, w, h float32 }
+
+func dimsOf(tree *core.Tree, w widget.Widget) frameDims {
+	b := tree.Get(w.ElementID()).Layout().Bounds
+	return frameDims{b.X, b.Y, b.Width, b.Height}
+}
+
+func near(t *testing.T, name string, got, want float32) {
+	t.Helper()
+	d := got - want
+	if d < 0 {
+		d = -d
+	}
+	if d > 1 {
+		t.Errorf("%s = %.1f, want %.1f", name, got, want)
+	}
 }

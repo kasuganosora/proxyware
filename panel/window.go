@@ -1,6 +1,7 @@
 // Package panel builds the Proxyware-lite main window on top of the GoUI
-// widget set. Layout is deliberately absolute: the window is a fixed tool
-// surface, and the framework's AutoLayout is tuned for the demo gallery.
+// widget set. The main frame is declared in HTML+CSS and computed by
+// CSSLayoutCache (see frame.go); controls that need pixel-exact bounds are
+// positioned in a PostLayout pass, the pattern cmd/game uses for its windows.
 package panel
 
 import (
@@ -52,6 +53,7 @@ type Controller struct {
 	proxy *capture.Proxy
 
 	root        widget.Widget
+	frame       *frameSkeleton
 	toolbarBg   *widget.Div
 	detailBg    *widget.Div
 	statusBg    *widget.Div
@@ -120,20 +122,28 @@ type Controller struct {
 	ex *extras
 }
 
-// New creates the App's widget tree and returns the controller whose Layout
-// method must be installed with app.SetOnLayout.
+// New builds the App's widget tree from the declarative HTML+CSS frame and
+// returns the controller whose Layout method must be installed with
+// app.SetOnLayout.
 func New(app *ui.App, store *capture.Store, proxy *capture.Proxy) *Controller {
-	// LoadHTML is required even for a programmatic UI: it is what installs
-	// App.root, which App.Run draws every frame.
-	doc := app.LoadHTML(`<div id="root" style="width:100%; height:100%"></div>`)
-	return NewFrom(app.Tree(), app.Config(), doc.Root.Children()[0], store, proxy)
+	doc := app.LoadHTML(frameHTML)
+	f := newFrame(doc)
+	return buildController(app.Tree(), app.Config(), doc.Root.Children()[0], store, proxy, f)
 }
 
-// NewFrom builds the same widget tree against an arbitrary tree/root pair.
-// Tests use it with an off-screen Metal window so the real frame can be
-// captured and inspected.
+// NewFrom builds the same tree against an arbitrary tree/root pair. Headless
+// frame tests use it with an off-screen Metal window; it parses the identical
+// frameHTML and re-homes the skeleton under the supplied root so the CSS
+// layout path under test is byte-for-byte the same as the real app.
 func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	store *capture.Store, proxy *capture.Proxy) *Controller {
+	doc := ui.LoadHTMLDocument(tree, cfg, frameHTML, "")
+	rehomeFrame(root, doc)
+	return buildController(tree, cfg, root, store, proxy, newFrame(doc))
+}
+
+func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
+	store *capture.Store, proxy *capture.Proxy, f *frameSkeleton) *Controller {
 
 	cfg.BgColor = bgSurface
 	cfg.TextColor = textMain
@@ -151,7 +161,7 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 
 	c := &Controller{
 		tree: tree, cfg: cfg,
-		store: store, proxy: proxy, root: root,
+		store: store, proxy: proxy, root: root, frame: f,
 		selected: -1, mode: "response", view: "text",
 		messages:    make(chan string, 16),
 		edited:      make(map[string][]byte),
@@ -159,18 +169,16 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		curlFile: DefaultCurlFile,
 	}
 
-	c.toolbarBg = widget.NewDiv(tree, cfg)
-	c.toolbarBg.SetBgColor(bgSurface)
-	c.detailBg = widget.NewDiv(tree, cfg)
-	c.detailBg.SetBgColor(bgSurface)
-	c.statusBg = widget.NewDiv(tree, cfg)
-	c.statusBg.SetBgColor(bgStatus)
+	// The three panel backgrounds are the CSS-owned frame containers. Only
+	// the 1px divider is a programmatic overlay; it is appended first so it
+	// stays behind the controls.
+	c.toolbarBg = f.toolbar
+	c.detailBg = f.detail
+	c.statusBg = f.status
 	c.divider = widget.NewDiv(tree, cfg)
 	c.divider.SetBgColor(lineClr)
-	// Visual panels first so their backgrounds stay behind the controls.
-	for _, w := range []widget.Widget{c.toolbarBg, c.detailBg, c.statusBg, c.divider} {
-		parent.AppendChild(w)
-	}
+	absolute(c.divider)
+	parent.AppendChild(c.divider)
 
 	c.title = widget.NewText(tree, "Proxyware Lite", cfg)
 	c.title.SetFontSize(16)
@@ -206,13 +214,12 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.search.SetPlaceholder("status:4 body:hi")
 	c.search.SetClearable(true)
 
-	c.textView = widget.NewPlainTextView(tree, cfg)
-	c.hexView = widget.NewHexView(tree, cfg)
-	// The inspector pane is ~500pt wide. At 2x DPI the 16-column layout needs
-	// ~520pt to also show the ASCII column, so 8 bytes per row keeps all three
-	// columns visible instead of clipping the ASCII half.
-	c.hexView.SetBytesPerRow(8)
-	c.hexView.SetEditable(true)
+	// Both inspector surfaces come from <plaintextview> / <hexview> in
+	// frameHTML. bytes-per-row="8" and editable are declared as attributes:
+	// at 2x DPI the inspector is ~500pt wide and 16 columns would clip the
+	// ASCII half. Only the data-change wiring still needs Go.
+	c.textView = f.text
+	c.hexView = f.hex
 	c.hexView.OnDataChange(func(b []byte) {
 		c.rememberEdit(b)
 	})
@@ -276,9 +283,11 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		c.table, c.reqTab, c.respTab,
 		c.metaText, c.metricsText, c.textView, c.hexView, c.statusText,
 	} {
+		absolute(w)
 		parent.AppendChild(w)
 	}
 	for _, w := range c.replayWidgets {
+		absolute(w)
 		parent.AppendChild(w)
 	}
 
@@ -741,24 +750,31 @@ drained:
 	c.updateDetail()
 }
 
+// place is a two-stage layout. CSSLayoutCache first computes the declarative
+// frame (toolbar / body split / detail / status) from frameHTML; the second
+// pass assigns exact bounds to the controls a flex flow cannot express —
+// virtualised views, floating overlays and the replay form. This is the same
+// PostLayout pattern the UI library's cmd/game uses for its window manager.
 func (c *Controller) place(w, h float32) {
-	// The draggable splitter owns this ratio; never clamp here or the painted
-	// bar and the panel edge would disagree.
-	leftW := w * 0.60
+	ratio := float32(0.60)
 	if c.ex != nil {
-		leftW = c.ex.leftWidth(w)
+		ratio = c.ex.splitRatio
 	}
-	rightW := w - leftW
-	bodyH := h - toolbarH - statusH
+	if c.frame != nil {
+		c.frame.layout(c.tree, c.root, w, h, c.cfg, ratio)
+	}
+	m := c.frame.metrics(w, h)
+	leftW := m.leftW
+	bodyTop, bodyH := m.bodyTop, m.bodyH
+	statusTop, statusH := m.statusTop, m.statusH
 	if bodyH < 100 {
 		bodyH = 100
 	}
 
 	c.set(c.root, 0, 0, w, h)
-	c.set(c.toolbarBg, 0, 0, w, toolbarH)
-	c.set(c.divider, 0, toolbarH-1, w, 1)
-	c.set(c.detailBg, leftW, toolbarH, rightW, bodyH)
-	c.set(c.statusBg, 0, h-statusH, w, statusH)
+	// toolbarBg / detailBg / statusBg are CSS-owned; only the 1px divider is
+	// a programmatic overlay, pinned to the CSS-computed body top.
+	c.set(c.divider, 0, bodyTop-1, w, 1)
 
 	const (
 		searchW  = 244.0
@@ -796,22 +812,22 @@ func (c *Controller) place(w, h float32) {
 	c.set(c.replayBtn, rx, row2Y, 80, 28)
 	c.set(c.hintText, 248, row2Y+5, rx-260, 22)
 
-	c.set(c.table, 0, toolbarH, leftW, bodyH)
+	c.set(c.table, 0, bodyTop, leftW, bodyH)
 
-	dx := leftW + 14
-	dw := rightW - 28
+	// The inspector content rectangle (including the replay form) is the CSS
+	// #frame-form box; the old +14 / +136 / -146 magic numbers are now margins.
+	dx, dw := m.formX, m.formW
+	detailY, detailH := m.formY, m.formH
 	if dw < 200 {
 		dw = 200
 	}
-	c.set(c.reqTab, dx, toolbarH+8, 100, 28)
-	c.set(c.respTab, dx+106, toolbarH+8, 100, 28)
-	c.set(c.metaText, dx, toolbarH+84, dw, 22)
-	c.set(c.metricsText, dx, toolbarH+108, dw, 22)
-	detailY := toolbarH + 136
-	detailH := bodyH - 146
 	if detailH < 80 {
 		detailH = 80
 	}
+	c.set(c.reqTab, dx, bodyTop+8, 100, 28)
+	c.set(c.respTab, dx+106, bodyTop+8, 100, 28)
+	c.set(c.metaText, dx, bodyTop+84, dw, 22)
+	c.set(c.metricsText, dx, bodyTop+108, dw, 22)
 	// Only the active inspector gets real bounds; the other one returns early
 	// from Draw because Bounds().IsEmpty().
 	switch c.view {
@@ -836,9 +852,9 @@ func (c *Controller) place(w, h float32) {
 		}
 	}
 
-	c.set(c.statusText, 16, h-statusH+6, w-32, statusH-8)
+	c.set(c.statusText, 16, statusTop+6, w-32, statusH-8)
 	if c.ex != nil {
-		c.placeExtras(w, h, leftW, dx, dw, detailY, detailH)
+		c.placeExtras(w, h, leftW, dx, dw, detailY, detailH, m)
 	}
 }
 

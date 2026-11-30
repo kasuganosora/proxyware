@@ -1,0 +1,209 @@
+package panel
+
+import (
+	ui "github.com/kasuganosora/ui"
+	"github.com/kasuganosora/ui/core"
+	"github.com/kasuganosora/ui/layout"
+	"github.com/kasuganosora/ui/widget"
+)
+
+// frameHTML is the declarative main frame of the window. The toolbar, the
+// left/right split and the status bar are laid out by the UI library's CSS
+// engine (CSSLayoutCache) from these styles; the controls on top of them use
+// a PostLayout absolute pass, the same pattern cmd/game uses for its window
+// manager. That split is deliberate: virtualised surfaces (Table, HexView,
+// PlainTextView), floating overlays (ContextMenu, Notification) and the
+// draggable Splitter all need pixel-exact bounds that a flex flow cannot
+// express, while the frame itself is pure CSS.
+//
+// <hexview> and <plaintextview> are declared here too instead of being
+// constructed in Go: this is the real host that exercises the HTML tags.
+const frameHTML = `
+<style>
+  #root { display:flex; flex-direction:column; width:100%; height:100%; background-color:#F5F6F8; }
+  #frame-toolbar { height:84px; flex-shrink:0; background-color:#FFFFFF; }
+  #frame-body { display:flex; flex-direction:row; flex-grow:1; min-height:0; }
+  #frame-left { width:60%; flex-shrink:0; }
+  #frame-detail { flex-grow:1; background-color:#FFFFFF; display:flex; flex-direction:column; padding:136px 14px 10px 14px; }
+  #frame-form { flex-grow:1; }
+  #frame-status { height:28px; flex-shrink:0; background-color:#ECEEF2; }
+</style>
+<div id="root">
+  <div id="frame-toolbar"></div>
+  <div id="frame-body">
+    <div id="frame-left"></div>
+    <div id="frame-detail"><div id="frame-form"></div></div>
+  </div>
+  <div id="frame-status"></div>
+  <hexview id="hex-view" bytes-per-row="8" editable style="position:absolute"/>
+  <plaintextview id="text-view" style="position:absolute"/>
+</div>`
+
+// frameSkeleton holds the CSS-owned containers and the two declarative
+// inspector surfaces. Their Bounds() are the geometry source for place().
+type frameSkeleton struct {
+	toolbar *widget.Div
+	body    *widget.Div
+	left    *widget.Div
+	detail  *widget.Div
+	form    *widget.Div
+	status  *widget.Div
+	hex     *widget.HexView
+	text    *widget.PlainTextView
+
+	cache     *ui.CSSLayoutCache
+	lastRatio float32
+	lastW     float32
+	lastH     float32
+}
+
+func newFrame(doc *ui.Document) *frameSkeleton {
+	must := func(id string, w widget.Widget) widget.Widget {
+		if w == nil {
+			panic("frame HTML is missing #" + id)
+		}
+		return w
+	}
+	asDiv := func(id string) *widget.Div {
+		d, ok := must(id, doc.QueryByID(id)).(*widget.Div)
+		if !ok {
+			panic("frame element #" + id + " is not a Div")
+		}
+		return d
+	}
+	hex, ok := must("hex-view", doc.QueryByID("hex-view")).(*widget.HexView)
+	if !ok {
+		panic("frame element #hex-view is not a HexView")
+	}
+	text, ok := must("text-view", doc.QueryByID("text-view")).(*widget.PlainTextView)
+	if !ok {
+		panic("frame element #text-view is not a PlainTextView")
+	}
+	return &frameSkeleton{
+		toolbar:   asDiv("frame-toolbar"),
+		body:      asDiv("frame-body"),
+		left:      asDiv("frame-left"),
+		detail:    asDiv("frame-detail"),
+		form:      asDiv("frame-form"),
+		status:    asDiv("frame-status"),
+		hex:       hex,
+		text:      text,
+		cache:     ui.NewCSSLayoutCache(),
+		lastRatio: -1,
+	}
+}
+
+// rehomeFrame attaches a parsed skeleton to a caller-supplied root. Headless
+// frame tests build their own root Div, so they need the exact same HTML+CSS
+// tree without going through App.LoadHTML.
+func rehomeFrame(root widget.Widget, doc *ui.Document) {
+	parsed := doc.Root.Children()[0]
+	root.SetStyle(parsed.Style())
+	if d, ok := root.(*widget.Div); ok {
+		d.SetBgColor(bgPage)
+	}
+	container, ok := root.(interface{ AppendChild(widget.Widget) })
+	if !ok {
+		panic("root widget must support AppendChild")
+	}
+	// Tree.AppendChild reparents; the detached parser root is never drawn.
+	for _, child := range parsed.Children() {
+		container.AppendChild(child)
+	}
+}
+
+// absolute marks a control as out of the CSS flow. PostLayout assigns its
+// exact bounds, so it must not consume space in the flex column that sizes
+// the toolbar / body / status rows.
+func absolute(w widget.Widget) {
+	st := w.Style()
+	st.Position = layout.PositionAbsolute
+	w.SetStyle(st)
+}
+
+// layout runs the cached CSS engine. The splitter ratio is the only dynamic
+// CSS value; changing it invalidates the cache so the left column follows the
+// dragged divider on the very next frame.
+func (f *frameSkeleton) layout(tree *core.Tree, root widget.Widget, w, h float32, cfg *widget.Config, ratio float32) {
+	if ratio < 0.35 {
+		ratio = 0.35
+	}
+	if ratio > 0.78 {
+		ratio = 0.78
+	}
+	if ratio != f.lastRatio {
+		st := f.left.Style()
+		st.Width = layout.Pct(ratio * 100)
+		f.left.SetStyle(st)
+		f.cache.Invalidate()
+		f.lastRatio = ratio
+	}
+	if w != f.lastW || h != f.lastH {
+		f.cache.Invalidate()
+		f.lastW, f.lastH = w, h
+	}
+	f.cache.Layout(tree, root, w, h, cfg)
+}
+
+// frameMetrics is the geometry PostLayout works from. Every value comes from
+// a CSS-computed Bounds(); the constants are only a fallback for callers that
+// have not run a layout pass yet.
+type frameMetrics struct {
+	toolbarH  float32
+	bodyTop   float32
+	bodyH     float32
+	statusH   float32
+	statusTop float32
+	leftW     float32
+	rightW    float32
+	// The inspector content rectangle, shared by every view including the
+	// replay form. CSS owns its insets and available height.
+	formX float32
+	formY float32
+	formW float32
+	formH float32
+}
+
+func (f *frameSkeleton) metrics(w, h float32) frameMetrics {
+	m := frameMetrics{
+		toolbarH:  toolbarH,
+		bodyTop:   toolbarH,
+		bodyH:     h - toolbarH - statusH,
+		statusH:   statusH,
+		statusTop: h - statusH,
+		leftW:     w * 0.60,
+		rightW:    w * 0.40,
+		formX:     w*0.60 + 14,
+		formY:     toolbarH + 136,
+		formW:     w*0.40 - 28,
+		formH:     h - toolbarH - statusH - 146,
+	}
+	if f == nil {
+		return m
+	}
+	if b := f.toolbar.Bounds(); b.Height > 0 {
+		m.toolbarH = b.Height
+		m.bodyTop = b.Y + b.Height
+	}
+	if b := f.body.Bounds(); b.Height > 0 {
+		m.bodyH = b.Height
+		m.bodyTop = b.Y
+	}
+	if b := f.status.Bounds(); b.Height > 0 {
+		m.statusH = b.Height
+		m.statusTop = b.Y
+	}
+	if b := f.left.Bounds(); b.Width > 0 {
+		m.leftW = b.Width
+	}
+	if b := f.detail.Bounds(); b.Width > 0 {
+		m.rightW = b.Width
+	} else {
+		m.rightW = w - m.leftW
+	}
+	if b := f.form.Bounds(); b.Width > 0 && b.Height > 0 {
+		m.formX, m.formY = b.X, b.Y
+		m.formW, m.formH = b.Width, b.Height
+	}
+	return m
+}

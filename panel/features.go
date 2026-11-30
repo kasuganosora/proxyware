@@ -92,6 +92,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.splitter, e.ctxMenu, e.toast,
 	}
 	for _, w := range e.all {
+		absolute(w)
 		parent.AppendChild(w)
 	}
 	c.ex = e
@@ -370,32 +371,31 @@ func (e *extras) leftWidth(w float32) float32 {
 	return w * e.splitRatio
 }
 
-func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32) {
+func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, m frameMetrics) {
 	e := c.ex
 	if e == nil {
 		return
 	}
-	bodyH := h - toolbarH - statusH
-	c.set(e.splitter, 0, toolbarH, w, bodyH)
+	c.set(e.splitter, 0, m.bodyTop, w, m.bodyH)
 	// Re-sync after a resize: the ratio is authoritative, not a stale bar x.
 	e.splitter.SetRatio(e.splitRatio)
 
-	c.set(e.viewTabs, dx, toolbarH+40, dw, 38)
+	c.set(e.viewTabs, dx, m.bodyTop+40, dw, 38)
 
 	// Bottom-left, never top-right: the old position (w-316, toolbarH+10)
 	// covered the Response button, the inspector tabs and the info header.
 	// A transient toast may overlap inert content, but it must not sit on top
 	// of a control the user is about to click.
 	const toastW, toastH float32 = 300, 80
-	x, y := float32(16), h-statusH-toastH-12
+	x, y := float32(16), m.statusTop-toastH-12
 	if x+toastW > w-12 {
 		x = w - toastW - 12
 	}
 	if x < 12 {
 		x = 12
 	}
-	if y < toolbarH+8 {
-		y = toolbarH + 8
+	if y < m.bodyTop+8 {
+		y = m.bodyTop + 8
 	}
 	if e.toastX != x || e.toastY != y {
 		e.toast.SetPosition(x, y)
