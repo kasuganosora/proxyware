@@ -55,6 +55,11 @@ type frameSkeleton struct {
 	lastRatio float32
 	lastW     float32
 	lastH     float32
+
+	// warnings carries the parser's non-fatal findings, e.g. a misspelled
+	// declarative tag. The controller keeps them so the status line can show
+	// them on every refresh instead of silently rendering an empty box.
+	warnings []ui.ParseWarning
 }
 
 func newFrame(doc *ui.Document) *frameSkeleton {
@@ -90,6 +95,7 @@ func newFrame(doc *ui.Document) *frameSkeleton {
 		text:      text,
 		cache:     ui.NewCSSLayoutCache(),
 		lastRatio: -1,
+		warnings:  doc.Warnings(),
 	}
 }
 

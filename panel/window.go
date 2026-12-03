@@ -120,6 +120,11 @@ type Controller struct {
 	// ex owns the widgets added in features.go (tabs, context menu, toast,
 	// splitter, diff/stats/host views).
 	ex *extras
+
+	// htmlWarnings are the non-fatal HTML parse findings from frameHTML.
+	// They live on the controller so the status line keeps reporting them
+	// after the frame that built the tree, not only during that one frame.
+	htmlWarnings []ui.ParseWarning
 }
 
 // New builds the App's widget tree from the declarative HTML+CSS frame and
@@ -166,7 +171,8 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		messages:    make(chan string, 16),
 		edited:      make(map[string][]byte),
 		sessionFile: DefaultSessionFile, harFile: DefaultHARFile,
-		curlFile: DefaultCurlFile,
+		curlFile:     DefaultCurlFile,
+		htmlWarnings: f.warnings,
 	}
 
 	// The three panel backgrounds are the CSS-owned frame containers. Only
@@ -1056,9 +1062,14 @@ func (c *Controller) updateTabs() {
 	default:
 		c.filterAll.SetVariant(active)
 	}
-	if c.view == "replay" {
+	switch c.view {
+	case "replay":
 		c.hintText.SetText("回放：输入 #ID 载入指定请求，改方法 / URL / 请求头 / 请求体后点「发送」")
-	} else {
+	case "hex":
+		// The HexView owns Undo/Redo internally; the host only needs to make
+		// the shortcuts discoverable.
+		c.hintText.SetText("Hex 编辑：点字节输入十六进制或 ASCII；Cmd/Ctrl+Z 撤销，Shift+Cmd/Ctrl+Z 或 Ctrl+Y 重做")
+	default:
 		c.hintText.SetText("过滤支持 status:4 method:POST body:token；详情区可切 Text / Hex / 对比 / 统计 / 主机")
 	}
 }
@@ -1220,6 +1231,12 @@ func (c *Controller) updateDetail() {
 	c.updateStatus()
 }
 
+// FrameWarnings returns a copy of the non-fatal HTML parse findings from the
+// declarative frame, so a host can feed them into its own diagnostics.
+func (c *Controller) FrameWarnings() []ui.ParseWarning {
+	return append([]ui.ParseWarning(nil), c.htmlWarnings...)
+}
+
 func (c *Controller) updateStatus() {
 	sel := "无"
 	if c.selected >= 0 && c.selected < len(c.records) {
@@ -1252,6 +1269,11 @@ func (c *Controller) updateStatus() {
 	}
 	if c.autoSaveOn {
 		extra += "  ·  自动保存"
+	}
+	// Unknown tags in frameHTML degrade to empty boxes. Keep the finding on
+	// the status line for as long as it exists instead of a one-shot toast.
+	if n := len(c.htmlWarnings); n > 0 {
+		extra += fmt.Sprintf("  ·  HTML 告警 %d：<%s>", n, shorten(c.htmlWarnings[0].Tag, 12))
 	}
 	// An empty message used to leave a dangling separator at the end of the
 	// status line; only append it when there is something to report.

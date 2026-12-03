@@ -166,6 +166,7 @@ func (c *Controller) buildContextMenu() {
 	}
 	item("复制 URL", func() { c.copyText(c.menuRecordURL(), "URL") })
 	item("复制 cURL", func() { c.copyText(c.menuRecordCurl(), "cURL 命令") })
+	item("复制选中行", func() { c.copySelectedRows() })
 	item("重放此请求", func() { c.replayRecord(e.menuRecord) })
 	item("导出选中会话", func() { c.exportSelected() })
 	item("查看 Hex", func() {
@@ -258,6 +259,28 @@ func (c *Controller) copyText(text, what string) {
 	}
 	c.cfg.Platform.SetClipboardText(text)
 	c.postMessage("已复制" + what)
+}
+
+// copySelectedRows delegates the TSV formatting to the table itself so the
+// visible-column order and hidden-column filtering stay owned by the library.
+// CopySelection needs a Platform for the clipboard; report its absence the
+// same way copyText does instead of silently doing nothing.
+func (c *Controller) copySelectedRows() {
+	if c.cfg.Platform == nil {
+		c.postMessage("当前环境无剪贴板，无法复制会话行")
+		return
+	}
+	if !c.table.CopySelection() {
+		c.postMessage("没有可复制的会话")
+		return
+	}
+	n := len(c.table.SelectedRows())
+	if n == 0 {
+		// CopySelection falls back to the keyboard cursor row when the
+		// selection is empty.
+		n = 1
+	}
+	c.postMessage(fmt.Sprintf("已复制 %d 行", n))
 }
 
 func (c *Controller) replayRecord(id int) {
