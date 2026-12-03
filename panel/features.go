@@ -186,6 +186,35 @@ func (c *Controller) buildContextMenu() {
 		autoLabel = "关闭自动保存"
 	}
 	item(autoLabel, func() { c.ToggleAutoSave() })
+
+	// Column visibility is a runtime view preference. The Table owns the
+	// state, so the menu reads it back instead of keeping a second copy, and
+	// the last visible column cannot be hidden (that would empty the list).
+	m.AddDivider()
+	cols := c.table.Columns()
+	visibleCount := len(c.table.VisibleColumns())
+	for i, col := range cols {
+		idx := i
+		title := col.Title
+		on := c.table.IsColumnVisible(idx)
+		label := "隐藏 " + title
+		if !on {
+			label = "显示 " + title
+		}
+		m.AddItem(widget.ContextMenuItem{
+			Label:    label,
+			Disabled: on && visibleCount <= 1,
+			OnClick: func() {
+				currentlyVisible := c.table.IsColumnVisible(idx)
+				c.table.SetColumnVisible(idx, !currentlyVisible)
+				verb := "隐藏"
+				if !currentlyVisible {
+					verb = "显示"
+				}
+				c.postMessage(fmt.Sprintf("已%s「%s」列", verb, title))
+			},
+		})
+	}
 }
 
 // clampMenuPosition keeps a tall menu inside the window. The menu paints at
@@ -201,11 +230,15 @@ func (c *Controller) clampMenuPosition(x, y float32) (float32, float32) {
 		return x, y
 	}
 	const margin float32 = 8
+	// The status bar is part of the root, so a long menu must stop above it
+	// instead of painting over the counters. The column-visibility group made
+	// the menu tall enough to reach the bottom edge.
+	const bottomInset = statusH + margin
 	if x+rect.Width > root.Width-margin {
 		x = root.Width - rect.Width - margin
 	}
-	if y+rect.Height > root.Height-margin {
-		y = root.Height - rect.Height - margin
+	if y+rect.Height > root.Height-bottomInset {
+		y = root.Height - rect.Height - bottomInset
 	}
 	if x < margin {
 		x = margin

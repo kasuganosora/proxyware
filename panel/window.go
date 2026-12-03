@@ -125,6 +125,12 @@ type Controller struct {
 	// They live on the controller so the status line keeps reporting them
 	// after the frame that built the tree, not only during that one frame.
 	htmlWarnings []ui.ParseWarning
+
+	// jsonHighlight is recomputed only when the inspector text changes; the
+	// highlighter callback itself runs for every visible line on every frame.
+	jsonSource    string
+	jsonHighlight bool
+	jsonBodyLine  int
 }
 
 // New builds the App's widget tree from the declarative HTML+CSS frame and
@@ -229,6 +235,9 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.hexView.OnDataChange(func(b []byte) {
 		c.rememberEdit(b)
 	})
+	// Install the highlighter once. It reads the controller's current JSON
+	// state, so switching sessions never needs another SetHighlighter call.
+	c.textView.SetHighlighter(c.highlightLine)
 
 	// Replay editor. It is one of the inspector views: the others show a
 	// captured request/response or an aggregate view of all sessions.
@@ -1180,6 +1189,7 @@ func (c *Controller) updateDetail() {
 		c.metaText.SetText("未选中会话 · 点击左侧列表查看请求与响应")
 		c.metaText.SetColor(textMuted)
 		c.metricsText.SetText("")
+		c.configureJSONHighlight("")
 		c.textView.SetText("")
 		c.hexView.SetData(nil)
 		c.updateStatus()
@@ -1217,6 +1227,7 @@ func (c *Controller) updateDetail() {
 	} else {
 		bodyText = r.ResponseText()
 	}
+	c.configureJSONHighlight(bodyText)
 	c.textView.SetText(bodyText)
 
 	raw := r.RawBody(request)
