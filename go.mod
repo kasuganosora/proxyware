@@ -2,7 +2,7 @@ module proxyware-lite
 
 go 1.25.0
 
-require github.com/kasuganosora/ui v0.1.0
+require github.com/kasuganosora/ui v0.2.0
 
 require (
 	github.com/bytedance/gopkg v0.1.3 // indirect
