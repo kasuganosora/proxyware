@@ -943,7 +943,7 @@ func (c *Controller) refresh() {
 		if !filter.Match(r) || !c.matchesQuick(r) {
 			continue
 		}
-		if c.ex != nil && c.ex.hostFilter != "" && r.Host != c.ex.hostFilter {
+		if c.ex != nil && len(c.ex.hostFilters) > 0 && !c.ex.hostFilters[r.Host] {
 			continue
 		}
 		c.visible = append(c.visible, i)
@@ -1271,8 +1271,8 @@ func (c *Controller) updateStatus() {
 		if n := len(c.table.SelectedRows()); n > 1 {
 			extra += fmt.Sprintf("  ·  多选 %d", n)
 		}
-		if c.ex.hostFilter != "" {
-			extra += "  ·  主机 " + shorten(c.ex.hostFilter, 24)
+		if len(c.ex.hostFilters) > 0 {
+			extra += "  ·  " + c.hostFilterLabel()
 		}
 	}
 	if capture.ParseFilter(c.query).IsStructured() {

@@ -32,10 +32,12 @@ type extras struct {
 	splitRatio float32
 	diffLeft   int
 	diffRight  int
-	hostFilter string
-	menuRecord int
-	toastX     float32
-	toastY     float32
+	// hostFilters is the set of hosts selected in the hosts tree. The tree's
+	// own selection is the single source of truth; no parallel string state.
+	hostFilters map[string]bool
+	menuRecord  int
+	toastX      float32
+	toastY      float32
 }
 
 type appendable interface{ AppendChild(widget.Widget) }
@@ -66,6 +68,10 @@ func (c *Controller) initExtras(parent appendable) {
 	e.splitter.SetDirection(widget.SplitterHorizontal)
 	e.splitter.SetMinRatio(0.35)
 	e.splitter.SetMaxRatio(0.78)
+	// The library defaults the Home / double-click restore point to 0.5,
+	// which does not match this frame's 60% toolbar-to-detail split. Without
+	// this, resetting the divider visibly jumps the whole CSS layout.
+	e.splitter.SetResetRatio(e.splitRatio)
 	e.splitter.SetRatio(e.splitRatio)
 	e.splitter.OnRatioChange(func(r float32) { e.splitRatio = r })
 	// A full-body splitter would swallow every table click. Only the 16px
@@ -86,6 +92,9 @@ func (c *Controller) initExtras(parent appendable) {
 	e.hostInfo.SetColor(textMuted)
 	e.hostTree = widget.NewTree(tree, cfg)
 	e.hostTree.SetItemHeight(28)
+	// Ctrl/Shift multi-select makes a union of hosts filterable at once.
+	e.hostTree.SetMultiSelect(true)
+
 
 	e.all = []widget.Widget{
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
@@ -129,16 +138,13 @@ func (c *Controller) wireExtras() {
 	c.buildContextMenu()
 
 	// --- host tree ---
+	// The selected host nodes ARE the host filter. Clicking a session node
+	// only changes the inspector, so restore the tree selection afterwards;
+	// otherwise the widget's single new selection would look like "no hosts".
 	e.hostTree.OnSelect(func(n *widget.TreeNode) {
 		switch {
 		case strings.HasPrefix(n.Key, "host:"):
-			host := strings.TrimPrefix(n.Key, "host:")
-			if e.hostFilter == host {
-				e.hostFilter = ""
-			} else {
-				e.hostFilter = host
-			}
-			c.refresh()
+			c.applyHostSelection(strings.TrimPrefix(n.Key, "host:"))
 		case strings.HasPrefix(n.Key, "rec:"):
 			id, err := strconv.Atoi(strings.TrimPrefix(n.Key, "rec:"))
 			if err == nil {
@@ -146,8 +152,58 @@ func (c *Controller) wireExtras() {
 					c.selectRecordIndex(i)
 				}
 			}
+			c.syncHostSelection()
 		}
 	})
+}
+
+// hostSelectionKeys maps the current host filter back to tree node keys.
+func (c *Controller) hostSelectionKeys() []string {
+	keys := make([]string, 0, len(c.ex.hostFilters))
+	for host := range c.ex.hostFilters {
+		keys = append(keys, "host:"+host)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func (c *Controller) syncHostSelection() {
+	c.ex.hostTree.SetSelectedKeys(c.hostSelectionKeys())
+}
+
+// hostFilterLabel is the short form used by both the status line and the
+// hosts-view caption, so the two surfaces can never disagree.
+func (c *Controller) hostFilterLabel() string {
+	n := len(c.ex.hostFilters)
+	if n == 0 {
+		return "全部主机"
+	}
+	if n == 1 {
+		for host := range c.ex.hostFilters {
+			return "主机 " + shorten(host, 24)
+		}
+	}
+	return fmt.Sprintf("主机 %d 个", n)
+}
+
+// applyHostSelection turns the tree's host selection into the visible-row
+// filter. Clicking the only already-filtered host again still clears it,
+// preserving the original single-click toggle.
+func (c *Controller) applyHostSelection(clicked string) {
+	e := c.ex
+	next := make(map[string]bool)
+	for _, key := range e.hostTree.SelectedKeys() {
+		if strings.HasPrefix(key, "host:") {
+			next[strings.TrimPrefix(key, "host:")] = true
+		}
+	}
+	if len(next) == 1 && next[clicked] && len(e.hostFilters) == 1 && e.hostFilters[clicked] {
+		e.hostFilters = nil
+		e.hostTree.ClearSelection()
+	} else {
+		e.hostFilters = next
+	}
+	c.refresh()
 }
 
 // buildContextMenu recreates the row menu from scratch. It runs on every open
@@ -551,12 +607,22 @@ func (c *Controller) rebuildHostTree() {
 			Expanded: true,
 		})
 	}
-	e.hostTree.SetRoots(roots)
-	filter := e.hostFilter
-	if filter == "" {
-		filter = "全部主机"
+	// Evictions can remove a host entirely; a stale filter would keep the
+	// list empty with no visible explanation.
+	alive := make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		alive[host] = true
 	}
-	e.hostInfo.SetText("按主机分组 · 当前筛选：" + filter + "  ·  点击主机可切换筛选")
+	for host := range e.hostFilters {
+		if !alive[host] {
+			delete(e.hostFilters, host)
+		}
+	}
+	e.hostTree.SetRoots(roots)
+	c.syncHostSelection()
+	// One physical row at 2x DPI: a longer caption is clipped at the right
+	// edge of the detail pane. Keep the multi-select hint short.
+	e.hostInfo.SetText("筛选：" + c.hostFilterLabel() + " · Ctrl/Shift 多选")
 }
 
 func (c *Controller) recordTextByID(id int) string {
