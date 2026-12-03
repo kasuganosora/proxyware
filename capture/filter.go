@@ -3,6 +3,7 @@ package capture
 import (
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Filter is a structured query. A bare query is free text; `key:value`
@@ -19,12 +20,22 @@ type Filter struct {
 	Source string
 	ID     int
 	Query  string
+
+	// Numeric range constraints. A zero bound means "no limit", which lets a
+	// plain query and the default slider positions stay inert. Duration is in
+	// nanoseconds (time.Duration) while sizes are bytes; hosts convert their
+	// own units before assigning these fields.
+	MinDuration time.Duration
+	MaxDuration time.Duration
+	MinSize     int
+	MaxSize     int
 }
 
 // IsStructured reports whether the query used at least one field constraint.
 func (f Filter) IsStructured() bool {
 	return f.Host != "" || f.Method != "" || f.Status != "" || f.Body != "" ||
-		f.Scheme != "" || f.Source != "" || f.ID > 0
+		f.Scheme != "" || f.Source != "" || f.ID > 0 ||
+		f.MinDuration > 0 || f.MaxDuration > 0 || f.MinSize > 0 || f.MaxSize > 0
 }
 
 // ParseFilter splits a query into field constraints and free text. Quoted
@@ -59,6 +70,32 @@ func ParseFilter(query string) Filter {
 			} else {
 				free = append(free, tok)
 			}
+		case "duration", "latency", "time":
+			lo, hi, ok := splitRange(value)
+			if !ok {
+				free = append(free, tok)
+				continue
+			}
+			minD, minOK := parseDurationBound(lo)
+			maxD, maxOK := parseDurationBound(hi)
+			if !minOK || !maxOK {
+				free = append(free, tok)
+				continue
+			}
+			f.MinDuration, f.MaxDuration = minD, maxD
+		case "size", "bytes":
+			lo, hi, ok := splitRange(value)
+			if !ok {
+				free = append(free, tok)
+				continue
+			}
+			minS, minOK := parseSizeBound(lo)
+			maxS, maxOK := parseSizeBound(hi)
+			if !minOK || !maxOK {
+				free = append(free, tok)
+				continue
+			}
+			f.MinSize, f.MaxSize = minS, maxS
 		default:
 			free = append(free, tok)
 		}
@@ -98,12 +135,95 @@ func splitQuery(s string) []string {
 	return out
 }
 
+// splitRange turns a numeric range token into optional lower/upper bounds.
+// Accepted spellings: "10-500", ">10", "<500", or a bare "10" (lower bound
+// only). An empty part means "unbounded", which maps to a zero Filter field.
+func splitRange(v string) (string, string, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", "", false
+	}
+	switch {
+	case strings.HasPrefix(v, ">"):
+		lo := strings.TrimSpace(strings.TrimPrefix(v, ">"))
+		return lo, "", lo != ""
+	case strings.HasPrefix(v, "<"):
+		hi := strings.TrimSpace(strings.TrimPrefix(v, "<"))
+		return "", hi, hi != ""
+	}
+	// A leading minus would be a negative bound, not a separator.
+	if i := strings.Index(v[1:], "-"); i >= 0 {
+		lo := strings.TrimSpace(v[:i+1])
+		hi := strings.TrimSpace(v[i+2:])
+		if lo == "" && hi == "" {
+			return "", "", false
+		}
+		return lo, hi, true
+	}
+	return v, "", true
+}
+
+func parseDurationBound(s string) (time.Duration, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, true
+	}
+	unit := float64(time.Millisecond)
+	switch {
+	case strings.HasSuffix(s, "ms"):
+		s = strings.TrimSuffix(s, "ms")
+	case strings.HasSuffix(s, "s"):
+		s = strings.TrimSuffix(s, "s")
+		unit = float64(time.Second)
+	}
+	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return time.Duration(n * unit), true
+}
+
+func parseSizeBound(s string) (int, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, true
+	}
+	unit := 1.0
+	switch {
+	case strings.HasSuffix(s, "kb"), strings.HasSuffix(s, "k"):
+		unit = 1024
+		s = strings.TrimSuffix(strings.TrimSuffix(s, "kb"), "k")
+	case strings.HasSuffix(s, "mb"), strings.HasSuffix(s, "m"):
+		unit = 1024 * 1024
+		s = strings.TrimSuffix(strings.TrimSuffix(s, "mb"), "m")
+	case strings.HasSuffix(s, "b"):
+		s = strings.TrimSuffix(s, "b")
+	}
+	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return int(n * unit), true
+}
+
 // Match applies every constraint to a record.
 func (f Filter) Match(r *Record) bool {
 	if r == nil {
 		return false
 	}
 	if f.ID > 0 && r.ID != f.ID {
+		return false
+	}
+	if f.MinDuration > 0 && r.Duration < f.MinDuration {
+		return false
+	}
+	if f.MaxDuration > 0 && r.Duration > f.MaxDuration {
+		return false
+	}
+	if f.MinSize > 0 && r.RespSize < f.MinSize {
+		return false
+	}
+	if f.MaxSize > 0 && r.RespSize > f.MaxSize {
 		return false
 	}
 	if f.Text != "" && !strings.Contains(r.FilterText(), f.Text) {

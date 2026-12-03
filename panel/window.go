@@ -131,6 +131,10 @@ type Controller struct {
 	jsonSource    string
 	jsonHighlight bool
 	jsonBodyLine  int
+
+	// descKey guards the Descriptions item rebuild: updateDetail runs on every
+	// frame, but the key/value pairs only change with the selected record.
+	descKey string
 }
 
 // New builds the App's widget tree from the declarative HTML+CSS frame and
@@ -825,7 +829,13 @@ func (c *Controller) place(w, h float32) {
 	c.set(c.exportBtn, rx, row2Y, 80, 28)
 	rx -= gap + 80
 	c.set(c.replayBtn, rx, row2Y, 80, 28)
-	c.set(c.hintText, 248, row2Y+5, rx-260, 22)
+	// The range sliders share this row with the hint. Below ~120px the hint
+	// would only show a clipped fragment, so it yields the space completely.
+	hintW := c.placeRanges(rx, row2Y)
+	if hintW < 120 {
+		hintW = 0
+	}
+	c.set(c.hintText, 248, row2Y+5, hintW, 22)
 
 	c.set(c.table, 0, bodyTop, leftW, bodyH)
 
@@ -843,23 +853,44 @@ func (c *Controller) place(w, h float32) {
 	c.set(c.respTab, dx+106, bodyTop+8, 100, 28)
 	c.set(c.metaText, dx, bodyTop+84, dw, 22)
 	c.set(c.metricsText, dx, bodyTop+108, dw, 22)
+	// The structured key/value panel sits at the bottom of the inspector,
+	// below the body, so it never covers the request/response tabs or the two
+	// info-header lines. Only Text/Hex with a selected session show it.
+	descH := float32(0)
+	if c.descVisible() {
+		descH = descPanelH
+	}
+	contentH := detailH - descH
+	if descH > 0 {
+		contentH -= 8
+	}
+	if contentH < 80 {
+		contentH, descH = detailH, 0
+	}
 	// Only the active inspector gets real bounds; the other one returns early
 	// from Draw because Bounds().IsEmpty().
 	switch c.view {
 	case "hex":
-		c.set(c.hexView, dx, detailY, dw, detailH)
+		c.set(c.hexView, dx, detailY, dw, contentH)
 		c.set(c.textView, 0, 0, 0, 0)
 	case "replay":
 		c.set(c.hexView, 0, 0, 0, 0)
 		c.set(c.textView, 0, 0, 0, 0)
-		c.placeReplay(dx, detailY, dw, detailH)
+		c.placeReplay(dx, detailY, dw, contentH)
 	case "text":
-		c.set(c.textView, dx, detailY, dw, detailH)
+		c.set(c.textView, dx, detailY, dw, contentH)
 		c.set(c.hexView, 0, 0, 0, 0)
 	default:
 		// diff / stats / hosts own the detail rectangle themselves.
 		c.set(c.textView, 0, 0, 0, 0)
 		c.set(c.hexView, 0, 0, 0, 0)
+	}
+	if c.frame != nil && c.frame.desc != nil {
+		if descH > 0 {
+			c.set(c.frame.desc, dx, detailY+contentH+8, dw, descH)
+		} else {
+			c.set(c.frame.desc, 0, 0, 0, 0)
+		}
 	}
 	if c.view != "replay" {
 		for _, w := range c.replayWidgets {
@@ -937,7 +968,7 @@ func (c *Controller) refresh() {
 	// The search box speaks the structured query language of capture.Filter
 	// (status:, method:, host:, body:, id:, ...). Plain text still works: it
 	// becomes the filter's free-text constraint.
-	filter := capture.ParseFilter(c.query)
+	filter := c.currentFilter()
 	for i := range c.records {
 		r := &c.records[i]
 		if !filter.Match(r) || !c.matchesQuick(r) {
@@ -1071,15 +1102,18 @@ func (c *Controller) updateTabs() {
 	default:
 		c.filterAll.SetVariant(active)
 	}
+	// The second toolbar row now also hosts the two range sliders, so the
+	// hint has roughly a third of the window width. Keep the shortcuts and the
+	// new range syntax, drop the prose that would be clipped at 2x DPI.
 	switch c.view {
 	case "replay":
-		c.hintText.SetText("回放：输入 #ID 载入指定请求，改方法 / URL / 请求头 / 请求体后点「发送」")
+		c.hintText.SetText("回放：#ID 载入 → 改请求后发送")
 	case "hex":
 		// The HexView owns Undo/Redo internally; the host only needs to make
 		// the shortcuts discoverable.
-		c.hintText.SetText("Hex 编辑：点字节输入十六进制或 ASCII；Cmd/Ctrl+Z 撤销，Shift+Cmd/Ctrl+Z 或 Ctrl+Y 重做")
+		c.hintText.SetText("Hex：Cmd+Z 撤销 · Ctrl+Y 重做")
 	default:
-		c.hintText.SetText("过滤支持 status:4 method:POST body:token；详情区可切 Text / Hex / 对比 / 统计 / 主机")
+		c.hintText.SetText("过滤 status:4 · duration:10-500")
 	}
 }
 
@@ -1151,6 +1185,9 @@ func (c *Controller) detailKey() string {
 }
 
 func (c *Controller) updateDetail() {
+	// Every early return (no selection, replay editor, aggregate views) must
+	// leave the structured panel in the right state too.
+	defer c.syncDescriptions()
 	key := c.detailKey()
 	if key == c.loadedKey {
 		return
@@ -1206,7 +1243,10 @@ func (c *Controller) updateDetail() {
 	request := c.mode == "request"
 	metrics := []string{r.Host, r.StatusLabel(), r.SizeLabel(), r.DurationLabel()}
 	if r.Tunnel {
-		metrics = append(metrics, r.SchemeLabel())
+		// SchemeLabel() returns the 13-character "HTTPS/CONNECT", which the
+		// single 12px header row clips at 2x DPI. The status bar already says
+		// HTTPS tunnels are not decrypted, so the short method name is enough.
+		metrics = append(metrics, "CONNECT")
 	}
 	// Surface the second-layer decode layer: the Text view shows decompressed
 	// and pretty-printed content while Hex/Replay still use the wire bytes.
@@ -1275,8 +1315,11 @@ func (c *Controller) updateStatus() {
 			extra += "  ·  " + c.hostFilterLabel()
 		}
 	}
-	if capture.ParseFilter(c.query).IsStructured() {
+	if c.currentFilter().IsStructured() {
 		extra += "  ·  结构化筛选"
+	}
+	if c.rangeFilterActive() {
+		extra += "  ·  范围"
 	}
 	if c.autoSaveOn {
 		extra += "  ·  自动保存"

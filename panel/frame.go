@@ -37,6 +37,9 @@ const frameHTML = `
   <div id="frame-status"></div>
   <hexview id="hex-view" bytes-per-row="8" editable style="position:absolute"/>
   <plaintextview id="text-view" style="position:absolute"/>
+  <descriptions id="detail-meta" title="选中会话" columns="2" bordered="true" style="position:absolute"/>
+  <rangeinput id="duration-range" min="0" max="1000" step="10" style="position:absolute"/>
+  <rangeinput id="size-range" min="0" max="512" step="1" style="position:absolute"/>
 </div>`
 
 // frameSkeleton holds the CSS-owned containers and the two declarative
@@ -50,6 +53,12 @@ type frameSkeleton struct {
 	status  *widget.Div
 	hex     *widget.HexView
 	text    *widget.PlainTextView
+	// desc is the structured key/value panel for the selected session.
+	// durRange / sizeRange are the two toolbar sliders; their Low()/High()
+	// are the single source of truth for the numeric range filter.
+	desc      *widget.Descriptions
+	durRange  *widget.RangeInput
+	sizeRange *widget.RangeInput
 
 	cache     *ui.CSSLayoutCache
 	lastRatio float32
@@ -84,6 +93,18 @@ func newFrame(doc *ui.Document) *frameSkeleton {
 	if !ok {
 		panic("frame element #text-view is not a PlainTextView")
 	}
+	desc, ok := must("detail-meta", doc.QueryByID("detail-meta")).(*widget.Descriptions)
+	if !ok {
+		panic("frame element #detail-meta is not a Descriptions")
+	}
+	durRange, ok := must("duration-range", doc.QueryByID("duration-range")).(*widget.RangeInput)
+	if !ok {
+		panic("frame element #duration-range is not a RangeInput")
+	}
+	sizeRange, ok := must("size-range", doc.QueryByID("size-range")).(*widget.RangeInput)
+	if !ok {
+		panic("frame element #size-range is not a RangeInput")
+	}
 	return &frameSkeleton{
 		toolbar:   asDiv("frame-toolbar"),
 		body:      asDiv("frame-body"),
@@ -93,6 +114,9 @@ func newFrame(doc *ui.Document) *frameSkeleton {
 		status:    asDiv("frame-status"),
 		hex:       hex,
 		text:      text,
+		desc:      desc,
+		durRange:  durRange,
+		sizeRange: sizeRange,
 		cache:     ui.NewCSSLayoutCache(),
 		lastRatio: -1,
 		warnings:  doc.Warnings(),

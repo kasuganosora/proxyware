@@ -25,7 +25,11 @@ type extras struct {
 	statsText *widget.Text
 	hostTree  *widget.Tree
 	hostInfo  *widget.Text
-	all       []widget.Widget
+	// RangeInput draws only its track and thumbs; these labels show the
+	// current numeric window next to each slider.
+	durationLabel *widget.Text
+	sizeLabel     *widget.Text
+	all           []widget.Widget
 
 	sortKey    string
 	sortDesc   bool
@@ -95,16 +99,23 @@ func (c *Controller) initExtras(parent appendable) {
 	// Ctrl/Shift multi-select makes a union of hosts filterable at once.
 	e.hostTree.SetMultiSelect(true)
 
+	e.durationLabel = widget.NewText(tree, "", cfg)
+	e.durationLabel.SetFontSize(12)
+	e.durationLabel.SetColor(textMuted)
+	e.sizeLabel = widget.NewText(tree, "", cfg)
+	e.sizeLabel.SetFontSize(12)
+	e.sizeLabel.SetColor(textMuted)
 
 	e.all = []widget.Widget{
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
-		e.splitter, e.ctxMenu, e.toast,
+		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 	}
 	for _, w := range e.all {
 		absolute(w)
 		parent.AppendChild(w)
 	}
 	c.ex = e
+	c.wireRanges()
 	c.wireExtras()
 }
 
