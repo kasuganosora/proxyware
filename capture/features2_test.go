@@ -220,7 +220,11 @@ func TestStoreAutoSaveImportRestore(t *testing.T) {
 		ReqBody: "..", RespBody: "..", StartedAt: time.Now().UTC(),
 		RespHeaders: []Header{{Key: "Content-Type", Value: "text/plain"}},
 	})
-	// The file must already reflect the change without an explicit export.
+	// Auto-save is debounced; flush explicitly to inspect a durable snapshot
+	// at a known point rather than racing the 200ms timer.
+	if err := s.FlushAutoSave(); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

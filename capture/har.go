@@ -92,7 +92,7 @@ func (s *Store) ExportCurl(path string, ids []int) (int, error) {
 		want[id] = true
 	}
 	var b strings.Builder
-	b.WriteString("#!/bin/sh\n# Proxyware Lite 会话导出\n")
+	b.WriteString("#!/bin/sh\n# Proxyware 会话导出\n")
 	n := 0
 	for i := range records {
 		r := &records[i]
@@ -222,13 +222,17 @@ func (s *Store) ExportHAR(path string) (int, error) {
 	records := s.Snapshot()
 	log := harLog{}
 	log.Log.Version = "1.2"
-	log.Log.Creator.Name = "Proxyware Lite"
+	log.Log.Creator.Name = "Proxyware"
 	log.Log.Creator.Version = "1.0"
 	log.Log.Entries = make([]harEntry, 0, len(records))
 	for i := range records {
 		r := &records[i]
-		reqText, _ := r.DisplayBody(true)
-		respText, _ := r.DisplayBody(false)
+		// HAR content.text must describe the bytes on the wire: otherwise
+		// size and text disagree and ImportHAR cannot reconstruct the body.
+		// The inspector's decoded / pretty-printed view comes from
+		// DisplayBody and is deliberately not persisted here.
+		reqText := sanitizeBody(r.ReqRaw)
+		respText := sanitizeBody(r.RespRaw)
 		reqContent, reqPlain := harBody(r.ReqRaw, reqText, r.ReqHeaders)
 		respContent, _ := harBody(r.RespRaw, respText, r.RespHeaders)
 		status, _ := strconv.Atoi(r.Status)

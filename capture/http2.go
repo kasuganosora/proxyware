@@ -1,0 +1,114 @@
+package capture
+
+import (
+	"bufio"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"golang.org/x/net/http2"
+)
+
+// h2DispatchListener peeks at the client preface before handing a connection
+// to net/http. HTTP/2 prior-knowledge (h2c) connections are served by
+// http2.Server instead of being parsed as a bogus HTTP/1 request line.
+type h2DispatchListener struct {
+	net.Listener
+	proxy *Proxy
+}
+
+func (l *h2DispatchListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		br := bufio.NewReader(c)
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		preface, peekErr := br.Peek(len(http2.ClientPreface))
+		_ = c.SetReadDeadline(time.Time{})
+		if peekErr == nil && string(preface) == http2.ClientPreface {
+			// Serve h2c directly; http.Server must never see this connection.
+			go l.proxy.serveHTTP2Conn(&bufferedConn{Conn: c, r: br}, "", "", false)
+			continue
+		}
+		// Hand the already-buffered bytes back to the HTTP/1 server.
+		return &bufferedConn{Conn: c, r: br}, nil
+	}
+}
+
+// serveHTTP2Conn runs one HTTP/2 connection through the shared exchange
+// pipeline. tlsTerminated distinguishes decrypted HTTPS (MITM) from cleartext
+// h2c; defaultHost is the CONNECT authority, used when :authority is missing.
+func (p *Proxy) serveHTTP2Conn(conn net.Conn, defaultHost, clientAddr string, tlsTerminated bool) {
+	defer conn.Close()
+	scheme := "http"
+	if tlsTerminated {
+		scheme = "https"
+	}
+	srv := &http2.Server{}
+	srv.ServeConn(conn, &http2.ServeConnOpts{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			host := r.Host
+			if host == "" {
+				host = defaultHost
+			}
+			if r.URL.Scheme == "" {
+				r.URL.Scheme = scheme
+			}
+			if r.URL.Host == "" {
+				r.URL.Host = host
+			}
+			r.Host = host
+			ex, err := p.runExchange(r, exchangeMeta{
+				Scheme:     scheme,
+				Proto:      "HTTP/2.0",
+				MITM:       tlsTerminated,
+				ClientAddr: clientAddr,
+				Host:       host,
+				Source:     "proxy",
+			})
+			p.writeH2ExchangeBack(w, ex, err)
+		}),
+	})
+}
+
+// Connection-specific headers are illegal in HTTP/2. The HTTP/1 writer can
+// pass them through to net/http, but the h2 ResponseWriter would reject the
+// whole stream if they leaked into the header set.
+func h2ForbiddenHeader(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade":
+		return true
+	}
+	return false
+}
+
+func (p *Proxy) writeH2ExchangeBack(w http.ResponseWriter, ex *exchange, err error) {
+	if err != nil {
+		http.Error(w, "上游请求失败: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if ex == nil || ex.dropped || ex.resp == nil {
+		http.Error(w, "请求已被断点丢弃", http.StatusForbidden)
+		return
+	}
+	defer ex.resp.Body.Close()
+	for k, values := range ex.resp.Header {
+		if h2ForbiddenHeader(k) {
+			continue
+		}
+		for _, v := range values {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(ex.status)
+	// HTTP/2 streams need flushing for interactive bodies; the h2 response
+	// writer implements http.Flusher.
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	forwarded, _ := ex.streamTo(w, ex.resp.Body, p)
+	ex.finish(int(forwarded))
+}

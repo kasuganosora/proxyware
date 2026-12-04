@@ -1,0 +1,269 @@
+package capture
+
+import (
+	"bufio"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// bufferedConn splices the bytes http.Server already buffered during hijack
+// back into the TLS handshake. Without it the first ClientHello bytes would
+// be lost and the intercepted handshake would hang.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
+
+// countingReader counts body bytes as http.Response.Write consumes them. The
+// status line and headers are written by the standard library and must not be
+// included in RespSize, which is a body byte count everywhere else.
+type countingReader struct {
+	r io.Reader
+	n int
+	f *os.File // optional spool target for a truncated body
+}
+
+func (c *countingReader) Read(b []byte) (int, error) {
+	n, err := c.r.Read(b)
+	if n > 0 && c.f != nil {
+		_, _ = c.f.Write(b[:n])
+	}
+	c.n += n
+	return n, err
+}
+
+// EnableMITM turns on TLS interception. dir holds the generated CA; the CA is
+// never installed into the system trust store automatically.
+func (p *Proxy) EnableMITM(dir string) error {
+	ca, err := NewCertAuthority(dir)
+	if err != nil {
+		return err
+	}
+	p.mitmMu.Lock()
+	p.ca = ca
+	p.mitmEnabled = true
+	p.mitmMu.Unlock()
+	return nil
+}
+
+func (p *Proxy) DisableMITM() {
+	p.mitmMu.Lock()
+	p.mitmEnabled = false
+	p.mitmMu.Unlock()
+}
+
+func (p *Proxy) MITMEnabled() bool {
+	p.mitmMu.RLock()
+	defer p.mitmMu.RUnlock()
+	return p.mitmEnabled
+}
+
+func (p *Proxy) CA() *CertAuthority {
+	p.mitmMu.RLock()
+	defer p.mitmMu.RUnlock()
+	return p.ca
+}
+
+// SetMITMHosts narrows interception. An empty allow list intercepts every
+// CONNECT; bypass always wins, so certificate-pinned or banking hosts can be
+// excluded without disabling decryption globally.
+func (p *Proxy) SetMITMHosts(allow, bypass []string) {
+	p.mitmMu.Lock()
+	p.mitmHosts = append([]string(nil), lowerStrings(allow)...)
+	p.mitmBypass = append([]string(nil), lowerStrings(bypass)...)
+	p.mitmMu.Unlock()
+}
+
+func (p *Proxy) shouldMITM(authority string) bool {
+	p.mitmMu.RLock()
+	enabled, allow, bypass := p.mitmEnabled, p.mitmHosts, p.mitmBypass
+	p.mitmMu.RUnlock()
+	if !enabled {
+		return false
+	}
+	host := strings.ToLower(hostOnly(authority))
+	for _, b := range bypass {
+		if b != "" && strings.Contains(host, b) {
+			return false
+		}
+	}
+	if len(allow) == 0 {
+		return true
+	}
+	for _, a := range allow {
+		if a != "" && strings.Contains(host, a) {
+			return true
+		}
+	}
+	return false
+}
+
+func lowerStrings(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		out = append(out, strings.ToLower(strings.TrimSpace(s)))
+	}
+	return out
+}
+
+// handleMITM terminates TLS with the local CA and runs each decrypted request
+// through the shared exchange pipeline. Every request becomes its own Record
+// with MITM=true, so decrypted HTTPS is filterable, editable and replayable
+// exactly like plain HTTP.
+func (p *Proxy) handleMITM(w http.ResponseWriter, r *http.Request) {
+	host := r.Host
+	if host == "" {
+		host = r.URL.Host
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "服务器不支持连接劫持", http.StatusInternalServerError)
+		return
+	}
+	client, rw, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer client.Close()
+	if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	if err := rw.Flush(); err != nil {
+		return
+	}
+
+	p.mitmMu.RLock()
+	ca := p.ca
+	p.mitmMu.RUnlock()
+	if ca == nil {
+		return
+	}
+	cfg := ca.TLSConfig()
+	// Prefer the client's SNI (one CONNECT can carry several names) but fall
+	// back to the CONNECT authority: an IP client that sends no SNI would
+	// otherwise be served a certificate for the proxy's own listen address.
+	cfg.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		name := hello.ServerName
+		if name == "" {
+			name = host
+		}
+		return ca.CertificateFor(name)
+	}
+	tlsConn := tls.Server(&bufferedConn{Conn: client, r: rw.Reader}, cfg)
+	// A handshake that never completes must not pin a goroutine forever.
+	_ = tlsConn.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := tlsConn.Handshake(); err != nil {
+		return
+	}
+	_ = tlsConn.SetDeadline(time.Time{})
+	defer tlsConn.Close()
+
+	if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
+		p.serveHTTP2Conn(tlsConn, host, client.RemoteAddr().String(), true)
+		return
+	}
+
+	br := bufio.NewReader(tlsConn)
+	bw := bufio.NewWriter(tlsConn)
+	writer := bufio.NewReadWriter(br, bw)
+	clientAddr := client.RemoteAddr().String()
+
+	for {
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		requestURI := req.URL.RequestURI()
+		if requestURI == "" {
+			requestURI = "/"
+		}
+		absolute := "https://" + host + requestURI
+		if u, parseErr := url.Parse(absolute); parseErr == nil {
+			req.URL = u
+		}
+		req.RequestURI = ""
+		req.Host = host
+
+		ex, exErr := p.runExchange(req, exchangeMeta{
+			Scheme:     "https",
+			Proto:      "HTTP/1.1",
+			MITM:       true,
+			ClientAddr: clientAddr,
+			Host:       host,
+			Source:     "mitm",
+		})
+		closeAfter := req.Close
+		writeMITMResponse(writer, req, ex, exErr, &closeAfter, p)
+		_ = writer.Flush()
+		// A rule or breakpoint may short-circuit before the request body was
+		// consumed. Drain it so the next request starts on a clean boundary.
+		if req.Body != nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+			_ = req.Body.Close()
+		}
+		if closeAfter {
+			return
+		}
+	}
+}
+
+// writeMITMResponse serialises an exchange onto the intercepted TLS stream.
+// http.Response.Write handles Content-Length, chunking and HEAD/204 rules for
+// us; the only adjustments are forcing HTTP/1.1 on the wire (the upstream may
+// have answered over h2) and counting the body bytes.
+func writeMITMResponse(rw *bufio.ReadWriter, req *http.Request, ex *exchange, err error, closeAfter *bool, p *Proxy) {
+	if err != nil || ex == nil || ex.dropped || ex.resp == nil {
+		status := http.StatusBadGateway
+		msg := "上游请求失败"
+		if err != nil {
+			msg += ": " + err.Error()
+		} else {
+			status = http.StatusForbidden
+			msg = "请求已被断点丢弃"
+		}
+		resp := &http.Response{
+			StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status)),
+			Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+			Header:        http.Header{"Content-Type": []string{"text/plain; charset=utf-8"}},
+			Body:          io.NopCloser(strings.NewReader(msg)),
+			ContentLength: int64(len(msg)),
+			Close:         true,
+		}
+		_ = resp.Write(rw)
+		*closeAfter = true
+		return
+	}
+
+	resp := ex.resp
+	defer resp.Body.Close()
+	resp.Proto, resp.ProtoMajor, resp.ProtoMinor = "HTTP/1.1", 1, 1
+	// Response.Write uses Request.Method to suppress a body on HEAD/1xx/204.
+	resp.Request = req
+	counter := &countingReader{r: resp.Body}
+	if ex.trunc && p.SpoolDir() != "" {
+		if f, spoolErr := os.CreateTemp(p.SpoolDir(), "proxyware-body-*.bin"); spoolErr == nil {
+			counter.f = f
+		}
+	}
+	resp.Body = io.NopCloser(counter)
+	if resp.Close {
+		*closeAfter = true
+	}
+	if writeErr := resp.Write(rw); writeErr != nil {
+		*closeAfter = true
+	}
+	if counter.f != nil {
+		_ = counter.f.Close()
+		ex.bodyPath = counter.f.Name()
+	}
+	ex.finish(counter.n)
+}

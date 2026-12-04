@@ -1,6 +1,15 @@
 package capture
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// autoSaveDebounce coalesces high-frequency capture updates into one disk
+// write. Writing the whole snapshot on every frame made a busy proxy spend
+// most of its time serialising JSON.
+const autoSaveDebounce = 200 * time.Millisecond
 
 // Store is the thread-safe session repository. Proxy goroutines only ever
 // touch the store; the UI reads a snapshot from the main thread and never
@@ -11,11 +20,18 @@ type Store struct {
 	nextID  int
 	changed chan struct{}
 
-	// maxSessions = 0 means unlimited. autoSave is written on every change
-	// while the store lock is held, so a crash cannot leave a half-written
-	// session list behind on the GUI side.
+	// maxSessions = 0 means unlimited. autoSave is the path of the debounced
+	// snapshot; writes happen under s.mu so the file always reflects one
+	// consistent point in the store's history.
 	maxSessions int
 	autoSave    string
+
+	// saveMu protects the debounce timer, which is scheduled from signal()
+	// while s.mu is held and fires on its own goroutine. saveWrites is public
+	// observability for the debounce behaviour (and for its regression test).
+	saveMu     sync.Mutex
+	saveTimer  *time.Timer
+	saveWrites atomic.Int64
 }
 
 // NewStore creates an empty store with a coalescing change signal.
@@ -27,17 +43,69 @@ func NewStore() *Store {
 // requests arrived between two frames.
 func (s *Store) Changed() <-chan struct{} { return s.changed }
 
-// signal must only be called with s.mu held.
+// signal must only be called with s.mu held. A failed auto-save is
+// deliberately not reported to the caller: capturing traffic must never fail
+// because a disk became read-only.
 func (s *Store) signal() {
 	select {
 	case s.changed <- struct{}{}:
 	default:
 	}
 	if s.autoSave != "" {
-		// A failed auto-save is deliberately not reported to the caller:
-		// capturing traffic must never fail because a disk became read-only.
-		_ = s.writeSnapshotLocked(s.autoSave)
+		s.scheduleAutoSave(s.autoSave)
 	}
+}
+
+// scheduleAutoSave resets a single coalescing timer. The callback takes s.mu
+// itself; it never runs under saveMu, so there is no lock inversion with
+// signal(), which holds s.mu and then takes saveMu.
+func (s *Store) scheduleAutoSave(path string) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+	}
+	s.saveTimer = time.AfterFunc(autoSaveDebounce, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.autoSave != path {
+			return
+		}
+		if err := s.writeSnapshotLocked(path); err == nil {
+			s.saveWrites.Add(1)
+		}
+	})
+}
+
+func (s *Store) stopSaveTimer() {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+		s.saveTimer = nil
+	}
+}
+
+// AutoSaveWrites counts completed debounced snapshots (plus the initial
+// write from EnableAutoSave). It makes the debounce observable instead of
+// relying on timing alone.
+func (s *Store) AutoSaveWrites() int64 { return s.saveWrites.Load() }
+
+// FlushAutoSave writes the current snapshot immediately and cancels a pending
+// debounce timer. GUI actions (export, quit, toggle) and tests use it when
+// they need a durable file at a known point instead of "within 200ms".
+func (s *Store) FlushAutoSave() error {
+	s.stopSaveTimer()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.autoSave == "" {
+		return nil
+	}
+	if err := s.writeSnapshotLocked(s.autoSave); err != nil {
+		return err
+	}
+	s.saveWrites.Add(1)
+	return nil
 }
 
 // SetMaxSessions caps the retained session count; older sessions are evicted
@@ -71,14 +139,24 @@ func (s *Store) EnableAutoSave(path string) error {
 	if path == "" {
 		return nil
 	}
+	// Write once immediately so a short-lived process still leaves a log.
+	s.saveWrites.Add(1)
 	return s.writeSnapshotLocked(path)
 }
 
-// DisableAutoSave stops persisting changes without deleting the file.
+// DisableAutoSave flushes the final state, then stops persisting changes
+// without deleting the file.
 func (s *Store) DisableAutoSave() {
 	s.mu.Lock()
+	path := s.autoSave
 	s.autoSave = ""
+	if path != "" {
+		if err := s.writeSnapshotLocked(path); err == nil {
+			s.saveWrites.Add(1)
+		}
+	}
 	s.mu.Unlock()
+	s.stopSaveTimer()
 }
 
 // AutoSavePath returns the active persistence path, or "".
@@ -122,14 +200,24 @@ func (s *Store) trimLocked() {
 }
 
 // detachRecord owns every slice it stores, so a proxy goroutine and the GUI
-// can never share mutable memory.
+// can never share mutable memory. Every new slice field added to Record must
+// be listed here as well; forgetting one reintroduces a data race between a
+// capture goroutine writing Frames/RuleHits and a GUI frame reading them.
 func detachRecord(r *Record) *Record {
+	c := cloneRecordValue(r)
+	return &c
+}
+
+func cloneRecordValue(r *Record) Record {
 	c := *r
 	c.ReqHeaders = append([]Header(nil), r.ReqHeaders...)
 	c.RespHeaders = append([]Header(nil), r.RespHeaders...)
 	c.ReqRaw = append([]byte(nil), r.ReqRaw...)
 	c.RespRaw = append([]byte(nil), r.RespRaw...)
-	return &c
+	c.RuleHits = append([]string(nil), r.RuleHits...)
+	c.Tags = append([]string(nil), r.Tags...)
+	c.Frames = append([]Frame(nil), r.Frames...)
+	return c
 }
 
 // Complete applies a mutation to an existing record. fn runs under the store
@@ -152,12 +240,7 @@ func (s *Store) Snapshot() []Record {
 	defer s.mu.RUnlock()
 	out := make([]Record, 0, len(s.records))
 	for _, r := range s.records {
-		c := *r
-		c.ReqHeaders = append([]Header(nil), r.ReqHeaders...)
-		c.RespHeaders = append([]Header(nil), r.RespHeaders...)
-		c.ReqRaw = append([]byte(nil), r.ReqRaw...)
-		c.RespRaw = append([]byte(nil), r.RespRaw...)
-		out = append(out, c)
+		out = append(out, cloneRecordValue(r))
 	}
 	return out
 }
@@ -168,12 +251,7 @@ func (s *Store) Get(id int) (Record, bool) {
 	defer s.mu.RUnlock()
 	for _, r := range s.records {
 		if r.ID == id {
-			c := *r
-			c.ReqHeaders = append([]Header(nil), r.ReqHeaders...)
-			c.RespHeaders = append([]Header(nil), r.RespHeaders...)
-			c.ReqRaw = append([]byte(nil), r.ReqRaw...)
-			c.RespRaw = append([]byte(nil), r.RespRaw...)
-			return c, true
+			return cloneRecordValue(r), true
 		}
 	}
 	return Record{}, false

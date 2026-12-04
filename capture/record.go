@@ -54,6 +54,57 @@ type Record struct {
 	// ordinary captured traffic and for replays typed from scratch.
 	ReplayOf int
 	Err      string
+
+	// Proto is the application protocol observed on the wire. Plain forward
+	// proxy requests are HTTP/1.1; decrypted TLS, h2/h2c and upgraded
+	// WebSocket connections fill in their own value. It is deliberately a
+	// string rather than an enum so exported sessions stay forward-compatible.
+	Proto string
+	// MITM marks a session decrypted with the local CA. A CONNECT that was
+	// passed through keeps Tunnel=true and MITM=false; MITM sessions carry
+	// real request/response bodies and are replayable.
+	MITM bool
+	// ClientAddr is the downstream peer, useful when several clients share
+	// one proxy port.
+	ClientAddr string
+	// RuleHits lists the names of rules that fired on this exchange, in the
+	// order they were applied.
+	RuleHits []string
+	// Breakpoint names the breakpoint that paused this exchange, if any.
+	Breakpoint string
+	// Note / Tags are user annotations persisted with the session.
+	Note string
+	Tags []string
+	// Frames holds WebSocket frames observed on an upgraded connection.
+	Frames []Frame
+	// BodyPath points at a spooled full body when the in-memory preview was
+	// capped. Empty means the whole body fit in ReqRaw/RespRaw.
+	BodyPath string
+}
+
+// Frame is one WebSocket frame seen on either direction of an upgraded
+// connection. Payload is a capped preview; Length is the full frame payload
+// length from the wire header.
+type Frame struct {
+	Seq       int
+	At        time.Time
+	Direction string // "client" | "server"
+	Opcode    byte
+	Fin       bool
+	Length    int
+	Payload   string
+	Truncated bool
+}
+
+// ProtocolLabel returns Proto with a stable fallback for older imports.
+func (r *Record) ProtocolLabel() string {
+	if r.Proto != "" {
+		return r.Proto
+	}
+	if r.Tunnel {
+		return "HTTPS/CONNECT"
+	}
+	return "HTTP/1.1"
 }
 
 // RawBody returns a detached copy of the captured request or response bytes.
@@ -231,7 +282,7 @@ func (r *Record) compose(request bool) string {
 		fmt.Fprintf(&b, "HTTP/1.1 200 Connection Established\n")
 		writeHeaders(&b, r.ReqHeaders)
 		b.WriteString("\nHTTPS CONNECT tunnel (passthrough).\n")
-		b.WriteString("Encrypted payloads are not decrypted in this lite build.\n")
+		b.WriteString("This CONNECT was passed through without decryption; enable MITM to see its requests.\n")
 		fmt.Fprintf(&b, "Tunneled bytes: %s\n", r.SizeLabel())
 		return b.String()
 	}

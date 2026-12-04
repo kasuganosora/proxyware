@@ -43,11 +43,11 @@ func ReplaySpecFromRecord(r Record, body []byte) ReplaySpec {
 // NEW session with Source "replay". body replaces the original request body,
 // which is what makes the HexView editor useful: edit the bytes, then replay.
 //
-// CONNECT sessions are rejected: this lite build never decrypts TLS, so there
-// are no plaintext request bytes to replay.
+// Undecrypted CONNECT sessions are rejected: there are no plaintext request
+// bytes to replay. Enable MITM to capture them as editable sessions.
 func (p *Proxy) Replay(r Record, body []byte) (int, error) {
 	if r.Tunnel {
-		return 0, fmt.Errorf("CONNECT 隧道会话无法重放（HTTPS 未解密）")
+		return 0, fmt.Errorf("未解密的 CONNECT 隧道会话无法重放")
 	}
 	return p.ReplayCustom(ReplaySpecFromRecord(r, body))
 }
@@ -63,7 +63,7 @@ func (p *Proxy) ReplayID(id int, body []byte) (int, error) {
 		return 0, fmt.Errorf("找不到会话 #%d", id)
 	}
 	if r.Tunnel {
-		return 0, fmt.Errorf("CONNECT 隧道会话无法重放（HTTPS 未解密）")
+		return 0, fmt.Errorf("未解密的 CONNECT 隧道会话无法重放")
 	}
 	if body == nil {
 		body = r.RawBody(true)

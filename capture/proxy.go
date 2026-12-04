@@ -1,12 +1,11 @@
 package capture
 
 import (
-	"bytes"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,18 +17,38 @@ var hopByHop = []string{
 	"Proxy-Authorization", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
 }
 
-// Proxy is a small forward HTTP proxy. Plain HTTP is captured in full;
-// HTTPS is passed through as an opaque CONNECT tunnel and recorded as a
-// session (decrypting TLS would require installing a local CA, which is
-// deliberately out of scope for this lite build).
+// Proxy is a forward HTTP debugging proxy. Plain HTTP, decrypted HTTPS, h2
+// and upgraded WebSocket traffic all flow through one exchange pipeline in
+// exchange.go, so rules, breakpoints and capture behave identically on every
+// protocol. CONNECT sessions that are not intercepted stay opaque tunnels.
 type Proxy struct {
 	Addr  string
 	Store *Store
+
+	// Rules and Breakpoints are always non-nil; a proxy with no configured
+	// rules simply has an empty list. Keeping them public lets the GUI edit
+	// the same objects the proxy goroutines read.
+	Rules       *RuleSet
+	Breakpoints *BreakpointManager
 
 	mu      sync.Mutex
 	ln      net.Listener
 	srv     *http.Server
 	running atomic.Bool
+
+	// TLS interception state is guarded separately: it is read on every
+	// CONNECT while the GUI may toggle the allow list.
+	mitmMu      sync.RWMutex
+	ca          *CertAuthority
+	mitmEnabled bool
+	mitmHosts   []string
+	mitmBypass  []string
+
+	spoolMu  sync.RWMutex
+	spoolDir string
+
+	pacMu sync.RWMutex
+	pac   *SystemProxyConfig
 
 	transport *http.Transport
 }
@@ -37,8 +56,10 @@ type Proxy struct {
 // NewProxy creates a proxy bound to addr (e.g. "127.0.0.1:8888" or ":0").
 func NewProxy(addr string, store *Store) *Proxy {
 	return &Proxy{
-		Addr:  addr,
-		Store: store,
+		Addr:        addr,
+		Store:       store,
+		Rules:       NewRuleSet(),
+		Breakpoints: NewBreakpointManager(),
 		transport: &http.Transport{
 			Proxy: nil, // never proxy our own upstream hop, avoids a loop
 			DialContext: (&net.Dialer{
@@ -50,8 +71,25 @@ func NewProxy(addr string, store *Store) *Proxy {
 			TLSHandshakeTimeout:   8 * time.Second,
 			ResponseHeaderTimeout: 15 * time.Second,
 			DisableCompression:    true,
+			// Let upstream HTTPS negotiate h2; the client side is served as
+			// HTTP/1.1 on intercepted connections.
+			ForceAttemptHTTP2: true,
 		},
 	}
+}
+
+// SetInsecureUpstream relaxes upstream certificate verification. It is useful
+// when the origin itself uses a self-signed certificate. Changing a live
+// transport would race with in-flight RoundTrips, so this is only allowed
+// before Start().
+func (p *Proxy) SetInsecureUpstream(skip bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.running.Load() {
+		return fmt.Errorf("代理已启动，无法修改上游 TLS 校验设置")
+	}
+	p.transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: skip}
+	return nil
 }
 
 // Running reports whether the listener is up.
@@ -87,8 +125,11 @@ func (p *Proxy) Start() error {
 	p.running.Store(true)
 	// Capture srv locally: a later Start() overwrites p.srv, and reading the
 	// field from this goroutine would then be an unsynchronised access.
+	// The dispatch listener peels off h2c prior-knowledge connections before
+	// net/http sees them.
+	dispatch := &h2DispatchListener{Listener: ln, proxy: p}
 	go func() {
-		_ = srv.Serve(ln)
+		_ = srv.Serve(dispatch)
 	}()
 	return nil
 }
@@ -103,108 +144,63 @@ func (p *Proxy) Stop() error {
 	p.running.Store(false)
 	err := p.srv.Close()
 	p.ln = nil
+	// Release any exchange paused on a breakpoint; otherwise a stopped proxy
+	// would leave handler goroutines blocked until their timeout.
+	p.Breakpoints.Close()
 	return err
 }
 
+// EnablePAC serves /proxy.pac on the proxy's own port, so an operator can
+// point a browser at a PAC URL without standing up a second HTTP server.
+func (p *Proxy) EnablePAC(c SystemProxyConfig) {
+	p.pacMu.Lock()
+	copy := c
+	p.pac = &copy
+	p.pacMu.Unlock()
+}
+
+func (p *Proxy) PACConfig() (SystemProxyConfig, bool) {
+	p.pacMu.RLock()
+	defer p.pacMu.RUnlock()
+	if p.pac == nil {
+		return SystemProxyConfig{}, false
+	}
+	return *p.pac, true
+}
+
 func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/proxy.pac" {
+		if c, ok := p.PACConfig(); ok {
+			ServePAC(c)(w, r)
+			return
+		}
+	}
 	if r.Method == http.MethodConnect {
-		p.handleTunnel(w, r)
+		if p.shouldMITM(r.Host) {
+			p.handleMITM(w, r)
+		} else {
+			p.handleTunnel(w, r)
+		}
+		return
+	}
+	// WebSocket must bypass the ordinary exchange pipeline: its Upgrade and
+	// Connection headers are hop-by-hop and would be stripped, and its body is
+	// a bidirectional frame stream rather than one request/response pair.
+	if isWebSocketUpgrade(r) {
+		p.handleWebSocket(w, r)
 		return
 	}
 	p.handleHTTP(w, r)
 }
 
 func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
-	start := time.Now()
-	// readPreview keeps one extra byte as the truncation sentinel. Every byte
-	// it returns must still be forwarded: a debugging proxy may cap what it
-	// *records*, but never what the client and the origin actually exchange.
-	reqPrefix, reqTrunc := readPreview(r.Body, MaxBodyBytes)
-	reqCapture := previewBytes(reqPrefix, reqTrunc, MaxBodyBytes)
-	reqFullSize := int(r.ContentLength)
-	if reqFullSize < 0 {
-		reqFullSize = len(reqPrefix) // chunked: only the observed prefix is known
-	}
-
-	rec := &Record{
-		StartedAt:  start,
-		Method:     r.Method,
-		URL:        r.URL.String(),
-		Host:       r.Host,
-		Path:       r.URL.RequestURI(),
-		Scheme:     r.URL.Scheme,
-		Status:     "...",
-		ReqHeaders: flattenHeaders(r.Header),
-		ReqBody:    sanitizeBody(reqCapture),
-		ReqRaw:     append([]byte(nil), reqCapture...),
-		ReqTrunc:   reqTrunc,
-		ReqSize:    reqFullSize,
+	ex, err := p.runExchange(r, exchangeMeta{
+		Scheme:     "http",
+		Proto:      "HTTP/1.1",
+		ClientAddr: r.RemoteAddr,
 		Source:     "proxy",
-	}
-	if rec.Path == "" {
-		rec.Path = "/"
-	}
-	if rec.Host == "" {
-		rec.Host = r.URL.Host
-	}
-	id := p.Store.Add(rec)
-
-	out := r.Clone(r.Context())
-	out.RequestURI = ""
-	out.TransferEncoding = nil
-	out.Header = r.Header.Clone()
-	stripHopHeaders(out.Header)
-	if reqTrunc {
-		// Replay the preview and then stream the untouched remainder upstream.
-		out.Body = io.NopCloser(io.MultiReader(bytes.NewReader(reqPrefix), r.Body))
-		out.ContentLength = r.ContentLength
-	} else {
-		out.Body = io.NopCloser(bytes.NewReader(reqPrefix))
-		out.ContentLength = int64(len(reqPrefix))
-	}
-	if out.URL.Scheme == "" {
-		out.URL.Scheme = "http"
-	}
-	if out.URL.Host == "" {
-		out.URL.Host = r.Host
-	}
-
-	resp, err := p.transport.RoundTrip(out)
-	if err != nil {
-		msg := err.Error()
-		p.Store.Complete(id, func(x *Record) {
-			x.Status = "ERR"
-			x.Err = msg
-			x.Duration = time.Since(start)
-			x.RespBody = msg
-			x.RespSize = len(msg)
-		})
-		http.Error(w, "上游请求失败: "+msg, http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-
-	respPrefix, respTrunc := readPreview(resp.Body, MaxBodyBytes)
-	respCapture := previewBytes(respPrefix, respTrunc, MaxBodyBytes)
-	stripHopHeaders(resp.Header)
-	copyHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	var stream io.Reader = bytes.NewReader(respPrefix)
-	if respTrunc {
-		stream = io.MultiReader(bytes.NewReader(respPrefix), resp.Body)
-	}
-	forwarded, _ := io.Copy(w, stream)
-
-	p.Store.Complete(id, func(x *Record) {
-		x.Status = strconv.Itoa(resp.StatusCode)
-		x.Reason = http.StatusText(resp.StatusCode)
-		x.Duration = time.Since(start)
-		x.RespHeaders = flattenHeaders(resp.Header)
-		x.RespBody = sanitizeBody(respCapture)
-		x.RespRaw = append([]byte(nil), respCapture...)
-		x.RespTrunc = respTrunc
-		x.RespSize = int(forwarded)
 	})
+	p.writeExchangeBack(w, ex, err)
 }
 
 func (p *Proxy) handleTunnel(w http.ResponseWriter, r *http.Request) {

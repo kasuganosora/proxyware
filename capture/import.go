@@ -68,6 +68,15 @@ func parseImportJSON(path string) ([]*Record, error) {
 			RespTrunc:   e.BodyTruncated,
 			Source:      source,
 			StartedAt:   started,
+			Proto:       e.Proto,
+			MITM:        e.MITM,
+			ClientAddr:  e.ClientAddr,
+			RuleHits:    append([]string(nil), e.RuleHits...),
+			Breakpoint:  e.Breakpoint,
+			Note:        e.Note,
+			Tags:        append([]string(nil), e.Tags...),
+			Frames:      append([]Frame(nil), e.Frames...),
+			BodyPath:    e.BodyPath,
 		})
 	}
 	return records, nil

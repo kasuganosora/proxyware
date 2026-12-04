@@ -36,6 +36,15 @@ type exportedSession struct {
 	ReqHex        string   `json:"request_hex"`
 	RespHex       string   `json:"response_hex"`
 	BodyTruncated bool     `json:"body_preview_truncated"`
+	Proto         string   `json:"proto,omitempty"`
+	MITM          bool     `json:"mitm,omitempty"`
+	ClientAddr    string   `json:"client_addr,omitempty"`
+	RuleHits      []string `json:"rule_hits,omitempty"`
+	Breakpoint    string   `json:"breakpoint,omitempty"`
+	Note          string   `json:"note,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	Frames        []Frame  `json:"frames,omitempty"`
+	BodyPath      string   `json:"body_path,omitempty"`
 }
 
 const sessionTimeLayout = "2006-01-02T15:04:05.000Z07:00"
@@ -65,6 +74,15 @@ func toExported(r *Record) exportedSession {
 		ReqHex:        hex.EncodeToString(r.ReqRaw),
 		RespHex:       hex.EncodeToString(r.RespRaw),
 		BodyTruncated: r.ReqTrunc || r.RespTrunc,
+		Proto:         r.Proto,
+		MITM:          r.MITM,
+		ClientAddr:    r.ClientAddr,
+		RuleHits:      append([]string(nil), r.RuleHits...),
+		Breakpoint:    r.Breakpoint,
+		Note:          r.Note,
+		Tags:          append([]string(nil), r.Tags...),
+		Frames:        append([]Frame(nil), r.Frames...),
+		BodyPath:      r.BodyPath,
 	}
 }
 

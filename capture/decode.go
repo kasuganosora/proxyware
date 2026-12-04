@@ -40,7 +40,7 @@ func BodyContentType(headers []Header) string {
 // DecodeBody produces a readable preview of raw bytes. The raw slice is never
 // modified: HexView must still show exactly what crossed the wire. The second
 // return value is the applied encoding ("", "gzip", "deflate", or
-// "unsupported:<name>" when this lite build has no decoder for it).
+// "unsupported:<name>" when no decoder is available for it).
 func DecodeBody(raw []byte, headers []Header) (string, string) {
 	if len(raw) == 0 {
 		return "", ""

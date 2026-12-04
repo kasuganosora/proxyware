@@ -36,6 +36,10 @@ func TestReviewAutoSaveSkipsPendingRecords(t *testing.T) {
 		r.Status = "200"
 		r.RespBody = "done"
 	})
+	// Auto-save is coalesced; flush before reading the file.
+	if err := s.FlushAutoSave(); err != nil {
+		t.Fatal(err)
+	}
 	data, err = os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,388 @@
+package capture
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// RuleKind is the action a rule performs once its match succeeds.
+type RuleKind string
+
+const (
+	RuleBlock     RuleKind = "block"
+	RuleRewrite   RuleKind = "rewrite"
+	RuleMapLocal  RuleKind = "map-local"
+	RuleMapRemote RuleKind = "map-remote"
+)
+
+// RuleMatch selects exchanges. Every non-empty field must match (AND).
+// Host/Path are case-insensitive substrings; a trailing "*" on Path means
+// "starts with". Method is compared case-insensitively.
+type RuleMatch struct {
+	Host   string `json:"host,omitempty"`
+	Path   string `json:"path,omitempty"`
+	Method string `json:"method,omitempty"`
+}
+
+// Rule is one declarative traffic modification. Rules are applied in list
+// order, and every firing rule is recorded on the session as a rule hit.
+type Rule struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	Enabled bool      `json:"enabled"`
+	Kind    RuleKind  `json:"kind"`
+	Match   RuleMatch `json:"match"`
+	// Rewrite
+	SetHeaders  map[string]string `json:"set_headers,omitempty"`
+	DelHeaders  []string          `json:"del_headers,omitempty"`
+	PathRewrite string            `json:"path_rewrite,omitempty"`
+	// Map Remote
+	TargetHost   string `json:"target_host,omitempty"`
+	TargetScheme string `json:"target_scheme,omitempty"`
+	// Map Local
+	FilePath    string `json:"file_path,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	// Block / local response
+	Status int    `json:"status,omitempty"`
+	Body   string `json:"body,omitempty"`
+}
+
+// Validate rejects rules that would silently do nothing or produce an
+// invalid HTTP response. It runs before the rule is stored.
+func (r Rule) Validate() error {
+	switch r.Kind {
+	case RuleBlock, RuleRewrite, RuleMapLocal, RuleMapRemote:
+	default:
+		return fmt.Errorf("未知规则类型 %q", r.Kind)
+	}
+	if r.Kind == RuleBlock || r.Kind == RuleMapLocal {
+		if r.Status != 0 && (r.Status < 100 || r.Status > 599) {
+			return fmt.Errorf("响应状态码 %d 不在 100-599 范围内", r.Status)
+		}
+	}
+	if r.Kind == RuleMapRemote {
+		if strings.TrimSpace(r.TargetHost) == "" {
+			return fmt.Errorf("Map Remote 规则需要 target_host")
+		}
+		if strings.ContainsAny(r.TargetHost, " /\\?#@") {
+			return fmt.Errorf("target_host %q 不是合法的 authority", r.TargetHost)
+		}
+	}
+	if r.Kind == RuleMapLocal && strings.TrimSpace(r.FilePath) == "" && strings.TrimSpace(r.Body) == "" {
+		return fmt.Errorf("Map Local 规则需要 file_path 或内联 body")
+	}
+	for k := range r.SetHeaders {
+		if strings.ContainsAny(k, " \t\r\n:") || k == "" {
+			return fmt.Errorf("请求头名称 %q 不合法", k)
+		}
+	}
+	for _, k := range r.DelHeaders {
+		if strings.ContainsAny(k, " \t\r\n:") || k == "" {
+			return fmt.Errorf("请求头名称 %q 不合法", k)
+		}
+	}
+	return nil
+}
+
+func (m RuleMatch) matches(req *http.Request) bool {
+	if m.Host != "" && !strings.Contains(strings.ToLower(req.Host), strings.ToLower(m.Host)) {
+		return false
+	}
+	if m.Method != "" && !strings.EqualFold(m.Method, req.Method) {
+		return false
+	}
+	if m.Path != "" {
+		p := strings.ToLower(req.URL.RequestURI())
+		w := strings.ToLower(m.Path)
+		if strings.HasSuffix(w, "*") {
+			if !strings.HasPrefix(p, strings.TrimSuffix(w, "*")) {
+				return false
+			}
+		} else if !strings.Contains(p, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// RuleSet is the ordered, persisted rule list. Apply runs on proxy goroutines
+// while the GUI edits the list, so every accessor takes the lock and returns
+// detached copies.
+type RuleSet struct {
+	mu     sync.RWMutex
+	rules  []Rule
+	path   string
+	nextID int
+}
+
+func NewRuleSet() *RuleSet { return &RuleSet{} }
+
+// SetPath enables persistence at path. Load is attempted immediately; a
+// missing file is not an error because a first run has no rules yet.
+func (s *RuleSet) SetPath(path string) error {
+	s.mu.Lock()
+	s.path = path
+	s.mu.Unlock()
+	if path == "" {
+		return nil
+	}
+	return s.Load(path)
+}
+
+func (s *RuleSet) Path() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.path
+}
+
+// Load replaces the in-memory rules. A malformed file is an error and leaves
+// the current list intact — the same guarantee ImportJSON provides.
+func (s *RuleSet) Load(path string) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("读取规则文件失败: %w", err)
+	}
+	var rules []Rule
+	if err := json.Unmarshal(data, &rules); err != nil {
+		return fmt.Errorf("解析规则文件失败: %w", err)
+	}
+	for i := range rules {
+		if err := rules[i].Validate(); err != nil {
+			return fmt.Errorf("第 %d 条规则无效: %w", i+1, err)
+		}
+	}
+	s.mu.Lock()
+	s.rules = rules
+	maxID := 0
+	for _, r := range rules {
+		if n, err := strconv.Atoi(strings.TrimPrefix(r.ID, "rule-")); err == nil && n > maxID {
+			maxID = n
+		}
+	}
+	if maxID > s.nextID {
+		s.nextID = maxID
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *RuleSet) Save() error {
+	s.mu.RLock()
+	path := s.path
+	out := make([]Rule, len(s.rules))
+	for i := range s.rules {
+		r := s.rules[i]
+		r.SetHeaders = cloneStringMap(r.SetHeaders)
+		r.DelHeaders = append([]string(nil), r.DelHeaders...)
+		out[i] = r
+	}
+	s.mu.RUnlock()
+	if path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return fmt.Errorf("序列化规则失败: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	if err := atomicWriteFile(path, append(data, '\n'), 0644); err != nil {
+		return fmt.Errorf("写入规则文件失败: %w", err)
+	}
+	return nil
+}
+
+func (s *RuleSet) List() []Rule {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Rule, len(s.rules))
+	for i := range s.rules {
+		r := s.rules[i]
+		r.SetHeaders = cloneStringMap(r.SetHeaders)
+		r.DelHeaders = append([]string(nil), r.DelHeaders...)
+		out[i] = r
+	}
+	return out
+}
+
+// Upsert inserts or replaces a rule by ID. An empty ID allocates one.
+func (s *RuleSet) Upsert(r Rule) (Rule, error) {
+	if strings.TrimSpace(r.Name) == "" {
+		r.Name = string(r.Kind)
+	}
+	if err := r.Validate(); err != nil {
+		return Rule{}, err
+	}
+	s.mu.Lock()
+	if r.ID == "" {
+		s.nextID++
+		r.ID = fmt.Sprintf("rule-%d", s.nextID)
+	}
+	found := false
+	for i := range s.rules {
+		if s.rules[i].ID == r.ID {
+			s.rules[i] = r
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.rules = append(s.rules, r)
+	}
+	s.mu.Unlock()
+	if err := s.Save(); err != nil {
+		return Rule{}, err
+	}
+	return r, nil
+}
+
+func (s *RuleSet) Remove(id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.rules {
+		if s.rules[i].ID == id {
+			s.rules = append(s.rules[:i], s.rules[i+1:]...)
+			return true, s.saveLocked()
+		}
+	}
+	return false, nil
+}
+
+func (s *RuleSet) SetEnabled(id string, on bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.rules {
+		if s.rules[i].ID == id {
+			s.rules[i].Enabled = on
+			return true, s.saveLocked()
+		}
+	}
+	return false, nil
+}
+
+// saveLocked must be called with s.mu held. Save() takes RLock, so it cannot
+// be reused from inside a write lock.
+func (s *RuleSet) saveLocked() error {
+	path := s.path
+	if path == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(s.rules, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(path, append(data, '\n'), 0644)
+}
+
+// Apply runs every enabled rule against an outbound request. It returns a
+// synthesised response when a short-circuiting rule fires, plus the names of
+// all rules that matched. req is mutated in place (it is already a clone).
+func (s *RuleSet) Apply(req *http.Request) (*http.Response, []string) {
+	if s == nil {
+		return nil, nil
+	}
+	var hits []string
+	for _, r := range s.List() {
+		if !r.Enabled || !r.Match.matches(req) {
+			continue
+		}
+		hits = append(hits, r.Name)
+		switch r.Kind {
+		case RuleRewrite:
+			for k, v := range r.SetHeaders {
+				req.Header.Set(k, v)
+			}
+			for _, k := range r.DelHeaders {
+				req.Header.Del(k)
+			}
+			if r.PathRewrite != "" {
+				path := r.PathRewrite
+				if !strings.HasPrefix(path, "/") {
+					path = "/" + path
+				}
+				u := *req.URL
+				u.Path = path
+				u.RawPath = ""
+				u.RawQuery = ""
+				if i := strings.IndexByte(path, '?'); i >= 0 {
+					u.Path = path[:i]
+					u.RawQuery = path[i+1:]
+				}
+				req.URL = &u
+			}
+		case RuleMapRemote:
+			scheme := r.TargetScheme
+			if scheme == "" {
+				scheme = req.URL.Scheme
+			}
+			req.URL.Scheme = scheme
+			req.URL.Host = r.TargetHost
+			req.Host = r.TargetHost
+		case RuleMapLocal, RuleBlock:
+			return syntheticResponse(r), hits
+		}
+	}
+	return nil, hits
+}
+
+func syntheticResponse(r Rule) *http.Response {
+	status := r.Status
+	if status == 0 {
+		if r.Kind == RuleBlock {
+			status = http.StatusForbidden
+		} else {
+			status = http.StatusOK
+		}
+	}
+	body := []byte(r.Body)
+	if r.Kind == RuleMapLocal && r.FilePath != "" {
+		if data, err := os.ReadFile(r.FilePath); err == nil {
+			body = data
+		} else {
+			body = []byte(fmt.Sprintf("Map Local 读取失败: %v", err))
+			status = http.StatusBadGateway
+		}
+	}
+	contentType := r.ContentType
+	if contentType == "" {
+		contentType = http.DetectContentType(body)
+		if len(body) == 0 {
+			contentType = "text/plain; charset=utf-8"
+		}
+	}
+	h := make(http.Header)
+	h.Set("Content-Type", contentType)
+	h.Set("X-Proxyware-Rule", r.Name)
+	return &http.Response{
+		StatusCode:    status,
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Header:        h,
+		Body:          io.NopCloser(strings.NewReader(string(body))),
+		ContentLength: int64(len(body)),
+	}
+}
+
+func cloneStringMap(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}

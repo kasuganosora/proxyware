@@ -23,7 +23,7 @@ func (p *Proxy) SelfTest() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/users", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-Origin", "proxyware-lite-selftest")
+		w.Header().Set("X-Origin", "proxyware-selftest")
 		fmt.Fprint(w, `{"items":[{"id":1,"name":"user-a"},{"id":2,"name":"user-b"}],"total":2}`)
 	})
 	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
@@ -37,7 +37,7 @@ func (p *Proxy) SelfTest() error {
 	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(120 * time.Millisecond)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		fmt.Fprint(w, "慢请求完成 · proxyware lite")
+		fmt.Fprint(w, "慢请求完成 · Proxyware")
 	})
 	mux.HandleFunc("/large", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
