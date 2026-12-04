@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"proxyware-lite/capture"
+	"proxyware/capture"
 )
 
 func TestReplayFromCLIUsesSpecifiedRequest(t *testing.T) {

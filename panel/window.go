@@ -1,4 +1,4 @@
-// Package panel builds the Proxyware-lite main window on top of the GoUI
+// Package panel builds the Proxyware main window on top of the GoUI
 // widget set. The main frame is declared in HTML+CSS and computed by
 // CSSLayoutCache (see frame.go); controls that need pixel-exact bounds are
 // positioned in a PostLayout pass, the pattern cmd/game uses for its windows.
@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"proxyware-lite/capture"
+	"proxyware/capture"
 
 	ui "github.com/kasuganosora/ui"
 	"github.com/kasuganosora/ui/core"
@@ -196,7 +196,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	absolute(c.divider)
 	parent.AppendChild(c.divider)
 
-	c.title = widget.NewText(tree, "Proxyware Lite", cfg)
+	c.title = widget.NewText(tree, "Proxyware", cfg)
 	c.title.SetFontSize(16)
 	c.title.SetColor(textMain)
 	c.stateText = widget.NewText(tree, "", cfg)
@@ -473,7 +473,7 @@ func (c *Controller) RunReplay() {
 	}
 	rec := c.records[c.selected]
 	if rec.Tunnel {
-		c.postMessage("CONNECT 隧道会话无法重放（HTTPS 未解密）")
+		c.postMessage("未解密的 CONNECT 隧道会话无法回放")
 		return
 	}
 	body := c.currentBody(true)
@@ -527,7 +527,7 @@ func (c *Controller) LoadReplayFromInput() {
 // entry point used by the #ID field and by clicking a table row.
 func (c *Controller) LoadReplayRecord(r capture.Record) {
 	if r.Tunnel {
-		c.postMessage("CONNECT 隧道会话无法回放（HTTPS 未解密）")
+		c.postMessage("未解密的 CONNECT 隧道会话无法回放")
 		return
 	}
 	body := r.RawBody(true)
@@ -536,7 +536,9 @@ func (c *Controller) LoadReplayRecord(r capture.Record) {
 		body = c.currentBody(true)
 	}
 	c.fillReplayEditor(capture.ReplaySpecFromRecord(r, body))
-	c.postMessage(fmt.Sprintf("已载入 #%d 的请求，可修改后点「发送」", r.ID))
+	// Both the toast and the status line truncate around 16 glyphs, so a
+	// longer sentence would end mid-word in both places at once.
+	c.postMessage(fmt.Sprintf("已载入 #%d · 可修改后发送", r.ID))
 }
 
 func (c *Controller) fillReplayEditor(spec capture.ReplaySpec) {
@@ -753,6 +755,11 @@ func (c *Controller) Layout(tree *core.Tree, _ widget.Widget, w, h float32) {
 			c.message = msg
 			c.showToast(msg)
 			changed = true
+		case <-c.proxy.Breakpoints.Changes():
+			// A paused exchange does not touch the Store, so without this
+			// drain the GUI would not notice it until the next capture.
+			changed = true
+			c.loadedKey = ""
 		default:
 			goto drained
 		}
@@ -1112,6 +1119,10 @@ func (c *Controller) updateTabs() {
 		// The HexView owns Undo/Redo internally; the host only needs to make
 		// the shortcuts discoverable.
 		c.hintText.SetText("Hex：Cmd+Z 撤销 · Ctrl+Y 重做")
+	case "rules":
+		c.hintText.SetText("规则：点选行后启用 / 停用")
+	case "paused":
+		c.hintText.SetText("暂停：编辑文本 → 放行 / 丢弃")
 	default:
 		c.hintText.SetText("过滤 status:4 · duration:10-500")
 	}
@@ -1180,8 +1191,12 @@ func (c *Controller) detailKey() string {
 		return base
 	}
 	r := &c.records[c.selected]
-	return fmt.Sprintf("%s|%d|%s|%d|%d|%d", base, r.ID,
-		r.Status, len(r.ReqRaw), len(r.RespRaw), r.RespSize)
+	// Protocol metadata can change without a new capture (WebSocket frames,
+	// rule hits, annotations), so it must participate in the refresh key.
+	return fmt.Sprintf("%s|%d|%s|%d|%d|%d|%s|%d|%d|%s|%s|%s|%s", base, r.ID,
+		r.Status, len(r.ReqRaw), len(r.RespRaw), r.RespSize,
+		r.Proto, len(r.RuleHits), len(r.Frames), r.Breakpoint, r.Note,
+		r.BodyPath, strings.Join(r.Tags, ","))
 }
 
 func (c *Controller) updateDetail() {
@@ -1204,6 +1219,12 @@ func (c *Controller) updateDetail() {
 		case "hosts":
 			c.metaText.SetText("按主机分组")
 			c.metricsText.SetText("点击主机行可筛选列表；点击会话行可打开详情")
+		case "rules":
+			c.metaText.SetText("规则引擎 · 按顺序作用于每个请求")
+			c.metricsText.SetText("Block / Rewrite / Map Local / Map Remote")
+		case "paused":
+			c.metaText.SetText("在线断点 · 暂停的请求")
+			c.metricsText.SetText("放行前可改方法 / URL / 请求头 / 请求体")
 		}
 		c.metaText.SetColor(textMain)
 		c.refreshExtras()
@@ -1268,7 +1289,9 @@ func (c *Controller) updateDetail() {
 		bodyText = r.ResponseText()
 	}
 	c.configureJSONHighlight(bodyText)
-	c.textView.SetText(bodyText)
+	// Protocol-level diagnostics are appended after the wire text so the JSON
+	// highlighter's body-start offset still points at the real body.
+	c.textView.SetText(bodyText + kernelDiagnostics(r, request))
 
 	raw := r.RawBody(request)
 	side := "response"
@@ -1306,7 +1329,16 @@ func (c *Controller) updateStatus() {
 	// Keep this short: the status line is one physical row, and a long mode
 	// label pushed the trailing message past the right edge of the window.
 	mode := "HTTPS 隧道不解密"
+	if c.proxy.MITMEnabled() {
+		mode = "HTTPS 已解密"
+	}
 	extra := ""
+	if n := len(c.proxy.Rules.List()); n > 0 {
+		extra += fmt.Sprintf("  ·  规则 %d", n)
+	}
+	if n := c.proxy.Breakpoints.PendingCount(); n > 0 {
+		extra += fmt.Sprintf("  ·  暂停 %d", n)
+	}
 	if c.ex != nil {
 		if n := len(c.table.SelectedRows()); n > 1 {
 			extra += fmt.Sprintf("  ·  多选 %d", n)

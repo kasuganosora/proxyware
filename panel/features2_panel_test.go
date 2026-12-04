@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	localcapture "proxyware-lite/capture"
+	localcapture "proxyware/capture"
 
 	imagecapture "github.com/kasuganosora/ui/render/capture"
 )
@@ -339,21 +339,21 @@ func renderViewFrame(t *testing.T, view, query, path string, showMenu bool) {
 }
 
 func TestWindowStatsFrame(t *testing.T) {
-	renderViewFrame(t, "stats", "", "/tmp/proxyware_lite_stats.png", false)
+	renderViewFrame(t, "stats", "", "/tmp/proxyware_stats.png", false)
 }
 
 func TestWindowHostsFrame(t *testing.T) {
-	renderViewFrame(t, "hosts", "", "/tmp/proxyware_lite_hosts.png", false)
+	renderViewFrame(t, "hosts", "", "/tmp/proxyware_hosts.png", false)
 }
 
 func TestWindowDiffFrame(t *testing.T) {
-	renderViewFrame(t, "diff", "", "/tmp/proxyware_lite_diff.png", false)
+	renderViewFrame(t, "diff", "", "/tmp/proxyware_diff.png", false)
 }
 
 func TestWindowContextMenuFrame(t *testing.T) {
-	renderViewFrame(t, "text", "", "/tmp/proxyware_lite_menu.png", true)
+	renderViewFrame(t, "text", "", "/tmp/proxyware_menu.png", true)
 }
 
 func TestWindowStructuredFilterFrame(t *testing.T) {
-	renderViewFrame(t, "text", "status:4", "/tmp/proxyware_lite_filter.png", false)
+	renderViewFrame(t, "text", "status:4", "/tmp/proxyware_filter.png", false)
 }

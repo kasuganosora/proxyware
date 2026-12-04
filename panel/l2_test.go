@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	localcapture "proxyware-lite/capture"
+	localcapture "proxyware/capture"
 
 	"github.com/kasuganosora/ui/core"
 	"github.com/kasuganosora/ui/event"
@@ -294,7 +294,7 @@ func TestWindowRangeFilterFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("screenshot: %v", err)
 	}
-	const path = "/tmp/proxyware_lite_range.png"
+	const path = "/tmp/proxyware_range.png"
 	if err := imagecapture.SavePNG(img, path); err != nil {
 		t.Fatalf("save screenshot: %v", err)
 	}

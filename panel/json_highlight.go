@@ -3,7 +3,7 @@ package panel
 import (
 	"strings"
 
-	"proxyware-lite/capture"
+	"proxyware/capture"
 
 	uimath "github.com/kasuganosora/ui/math"
 	"github.com/kasuganosora/ui/widget"

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	localcapture "proxyware-lite/capture"
+	localcapture "proxyware/capture"
 
 	"github.com/kasuganosora/ui/core"
 	imagecapture "github.com/kasuganosora/ui/render/capture"
@@ -290,6 +290,30 @@ func TestReplayViewLayoutShowsAndHidesEditor(t *testing.T) {
 
 // TestWindowReplayFrame captures a real Metal frame of the specified-replay
 // editor, so the form is verified as pixels rather than only as bounds.
+// A real Metal frame showed this message clipped in the toast and ending in
+// an ellipsis in the status line (both truncate around 16 glyphs). Keep the
+// sentence short enough to be read in full in both places.
+func TestLoadReplayMessageFitsToastAndStatus(t *testing.T) {
+	c, store := newReplayController(t)
+	addSampleSession(store, "GET", "/users", "200", "api.example.com", "")
+	c.refresh()
+	if len(c.records) == 0 {
+		t.Fatal("no sessions to load into the replay editor")
+	}
+	drainMessages(c)
+	c.LoadReplayRecord(c.records[0])
+	msg := lastMessage(c)
+	if msg == "" {
+		t.Fatal("LoadReplayRecord did not report anything to the user")
+	}
+	if n := len([]rune(msg)); n > 16 {
+		t.Errorf("message is %d glyphs; toast/status truncate near 16: %q", n, msg)
+	}
+	if strings.Contains(msg, "…") {
+		t.Errorf("message already contains a truncation marker: %q", msg)
+	}
+}
+
 func TestWindowReplayFrame(t *testing.T) {
 	env := newTestEnv(t, 1280, 800)
 	defer env.close()
@@ -317,7 +341,7 @@ func TestWindowReplayFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("screenshot: %v", err)
 	}
-	const path = "/tmp/proxyware_lite_replay.png"
+	const path = "/tmp/proxyware_replay.png"
 	if err := imagecapture.SavePNG(img, path); err != nil {
 		t.Fatalf("save screenshot: %v", err)
 	}

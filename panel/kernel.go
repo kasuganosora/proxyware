@@ -1,0 +1,282 @@
+package panel
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"proxyware/capture"
+)
+
+// kernelDiagnostics appends the protocol-level information introduced by
+// MITM, rules, breakpoints and WebSocket capture to the plain-text inspector.
+// It deliberately lives at the end of the existing request/response text so
+// the JSON highlighter's body-start offset stays valid.
+func kernelDiagnostics(r *capture.Record, request bool) string {
+	var b strings.Builder
+	if r == nil {
+		return ""
+	}
+	proto := r.ProtocolLabel()
+	mitm := ""
+	if r.MITM {
+		mitm = " · 已解密"
+	}
+	if proto != "HTTP/1.1" || r.MITM {
+		fmt.Fprintf(&b, "\n\n── 协议 ──\n%s%s · 来源 %s\n", proto, mitm, r.Source)
+	}
+	if len(r.RuleHits) > 0 || r.Breakpoint != "" {
+		if b.Len() == 0 {
+			b.WriteString("\n\n")
+		}
+		fmt.Fprintf(&b, "── 规则与断点 ──\n")
+		if len(r.RuleHits) > 0 {
+			fmt.Fprintf(&b, "命中：%s\n", strings.Join(r.RuleHits, " · "))
+		}
+		if r.Breakpoint != "" {
+			fmt.Fprintf(&b, "断点：%s\n", r.Breakpoint)
+		}
+	}
+	if r.Note != "" || len(r.Tags) > 0 {
+		fmt.Fprintf(&b, "备注：%s · 标签：%s\n", r.Note, strings.Join(r.Tags, ", "))
+	}
+	if r.BodyPath != "" {
+		fmt.Fprintf(&b, "完整响应体已落盘：%s\n", r.BodyPath)
+	}
+	var cookies []capture.Cookie
+	if request {
+		cookies = r.RequestCookies()
+	} else {
+		cookies = r.ResponseCookies()
+	}
+	if len(cookies) > 0 {
+		fmt.Fprintf(&b, "\n── Cookies (%d) ──\n", len(cookies))
+		for _, ck := range cookies {
+			attrs := make([]string, 0, 4)
+			if ck.Path != "" {
+				attrs = append(attrs, "path="+ck.Path)
+			}
+			if ck.Domain != "" {
+				attrs = append(attrs, "domain="+ck.Domain)
+			}
+			if ck.HttpOnly {
+				attrs = append(attrs, "HttpOnly")
+			}
+			if ck.Secure {
+				attrs = append(attrs, "Secure")
+			}
+			line := fmt.Sprintf("%s=%s", ck.Name, ck.Value)
+			if len(attrs) > 0 {
+				line += "  [" + strings.Join(attrs, " ") + "]"
+			}
+			b.WriteString(line + "\n")
+		}
+	}
+	if len(r.Frames) > 0 && !request {
+		fmt.Fprintf(&b, "\n── WebSocket 帧 (%d) ──\n", len(r.Frames))
+		for _, f := range r.Frames {
+			fmt.Fprintf(&b, "#%-2d %-6s %-5s fin=%v %5dB  %s\n",
+				f.Seq, f.Direction, frameOpcode(f.Opcode), f.Fin, f.Length,
+				shorten(f.Payload, 48))
+		}
+	}
+	return b.String()
+}
+
+func frameOpcode(op byte) string {
+	switch op {
+	case 0x1:
+		return "TEXT"
+	case 0x2:
+		return "BIN"
+	case 0x8:
+		return "CLOSE"
+	case 0x9:
+		return "PING"
+	case 0xA:
+		return "PONG"
+	default:
+		return fmt.Sprintf("0x%X", op)
+	}
+}
+
+// formatPendingBreak renders a paused exchange into an editable key/value
+// document. Keeping it plain text means TextArea needs no new widget type.
+func formatPendingBreak(p capture.PendingBreak) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "METHOD: %s\n", p.Method)
+	fmt.Fprintf(&b, "URL: %s\n", p.URL)
+	// Only a response pause has a status line. Printing "STATUS: 0" and an
+	// empty REASON for a request pause looks like a broken form and tempts the
+	// operator into editing fields that do not exist on this half.
+	if p.Phase == "response" {
+		fmt.Fprintf(&b, "STATUS: %d\n", p.Status)
+		fmt.Fprintf(&b, "REASON: %s\n", p.Reason)
+	}
+	for _, h := range p.Headers {
+		fmt.Fprintf(&b, "%s: %s\n", h.Key, h.Value)
+	}
+	b.WriteString("\n")
+	b.WriteString(p.Body)
+	return b.String()
+}
+
+// splitBreakDocument separates the key/value head from the body at the first
+// blank line. The parser and the "was the body edited" check must share this
+// exact boundary: comparing the whole document instead would mark a
+// header-only edit as a body edit and replace the original streaming body
+// with the editor's text preview.
+func splitBreakDocument(text string) (head, body string) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	head, body, found := strings.Cut(text, "\n\n")
+	if !found {
+		return text, ""
+	}
+	return head, body
+}
+
+// parseBreakEdit reads that document back. BodyEdited is deliberately not
+// derived here; resolveSelectedPending compares only the body section.
+func parseBreakEdit(text string) capture.BreakEdit {
+	head, body := splitBreakDocument(text)
+	edit := capture.BreakEdit{}
+	for _, line := range strings.Split(head, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		switch strings.ToUpper(key) {
+		case "METHOD":
+			edit.Method = value
+		case "URL":
+			edit.URL = value
+		case "STATUS":
+			if n, err := strconv.Atoi(value); err == nil {
+				edit.Status = n
+			}
+		case "REASON":
+			edit.Reason = value
+		default:
+			edit.Headers = append(edit.Headers, capture.Header{Key: key, Value: value})
+		}
+	}
+	edit.Body = []byte(body)
+	return edit
+}
+
+// refreshKernelViews fills the rules and paused views from the live kernel
+// objects. It is called from refreshExtras(), which runs on the GUI thread.
+func (c *Controller) refreshKernelViews() {
+	e := c.ex
+	if e == nil || e.rulesTable == nil || e.pausedTable == nil {
+		return
+	}
+	switch c.view {
+	case "rules":
+		rules := c.proxy.Rules.List()
+		e.ruleIDs = e.ruleIDs[:0]
+		rows := make([][]string, 0, len(rules))
+		enabled := 0
+		for _, r := range rules {
+			state := "停用"
+			if r.Enabled {
+				state = "启用"
+				enabled++
+			}
+			match := r.Match.Host
+			if r.Match.Path != "" {
+				if match != "" {
+					match += " "
+				}
+				match += r.Match.Path
+			}
+			e.ruleIDs = append(e.ruleIDs, r.ID)
+			rows = append(rows, []string{shorten(r.Name, 12), string(r.Kind), state, shorten(match, 24)})
+		}
+		e.rulesTable.SetRows(rows)
+		e.rulesInfo.SetText(fmt.Sprintf("规则 %d 条 · 启用 %d · 点击行后切换", len(rules), enabled))
+	case "paused":
+		pending := c.proxy.Breakpoints.PendingList()
+		e.pausedIDs = e.pausedIDs[:0]
+		rows := make([][]string, 0, len(pending))
+		for _, p := range pending {
+			e.pausedIDs = append(e.pausedIDs, p.ID)
+			rows = append(rows, []string{
+				fmt.Sprintf("#%d", p.RecordID), p.Phase, p.Method,
+				shorten(p.URL, 30), shorten(p.RuleName, 12),
+			})
+		}
+		e.pausedTable.SetRows(rows)
+		if len(pending) == 0 {
+			e.pausedInfo.SetText("没有暂停的请求 · 在「规则」视图外配置断点规则")
+			if e.pausedEditorKey != "" {
+				e.pausedEditor.SetValue("")
+				e.pausedEditorOriginal = ""
+				e.pausedEditorKey = ""
+				e.pausedSelected = ""
+			}
+			return
+		}
+		// Select the first still-pending exchange; never overwrite an editor
+		// the operator is typing into unless the selection actually changed.
+		selected := e.pausedSelected
+		found := false
+		for _, p := range pending {
+			if p.ID == selected {
+				found = true
+				break
+			}
+		}
+		if !found {
+			selected = pending[0].ID
+			for _, p := range pending {
+				if p.ID == selected {
+					e.loadPendingEditor(p)
+				}
+			}
+		}
+		e.pausedInfo.SetText(fmt.Sprintf("暂停 %d 个 · 选中 %s · 编辑后放行或丢弃",
+			len(pending), shorten(selected, 14)))
+	}
+}
+
+func (e *extras) loadPendingEditor(p capture.PendingBreak) {
+	text := formatPendingBreak(p)
+	e.pausedEditor.SetValue(text)
+	e.pausedEditorOriginal = text
+	e.pausedEditorKey = p.ID
+	e.pausedSelected = p.ID
+}
+
+// resolveSelectedPending applies the editor text and releases one exchange.
+func (c *Controller) resolveSelectedPending(action capture.BreakAction) {
+	e := c.ex
+	if e == nil || e.pausedSelected == "" {
+		c.postMessage("没有选中的暂停请求")
+		return
+	}
+	edit := capture.BreakEdit{}
+	if action == capture.BreakContinue {
+		text := e.pausedEditor.Value()
+		edit = parseBreakEdit(text)
+		// Only a change inside the body section may replace the streaming
+		// body. A header-only edit must leave the original bytes intact.
+		_, originalBody := splitBreakDocument(e.pausedEditorOriginal)
+		edit.BodyEdited = string(edit.Body) != originalBody
+	}
+	if !c.proxy.Breakpoints.Resolve(e.pausedSelected, action, edit) {
+		c.postMessage("该请求已超时放行")
+	}
+	e.pausedEditorKey = ""
+	e.pausedSelected = ""
+	verb := "已放行"
+	if action == capture.BreakDrop {
+		verb = "已丢弃"
+	}
+	c.postMessage(verb + "暂停请求")
+	c.refresh()
+}

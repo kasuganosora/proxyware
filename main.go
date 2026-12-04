@@ -1,9 +1,10 @@
-// Proxyware Lite — a compact HTTP debugging proxy built with the GoUI widget set.
+// Proxyware — an HTTP debugging proxy built with the GoUI widget set.
 //
-// It captures plain HTTP in full, records HTTPS CONNECT tunnels as sessions
-// (without decrypting them), and shows a searchable session list with a
-// request/response inspector. Point any HTTP client at -addr to capture real
-// traffic, or press "自测请求" to drive a fully local end-to-end sample.
+// It captures plain HTTP, decrypted HTTPS (with a locally generated CA),
+// HTTP/2 and WebSocket frames, and shows a searchable session list with a
+// request/response inspector. Rules, breakpoints, replay, exports and a
+// headless mode are available on every platform; the GUI requires a platform
+// with a windowing backend.
 package main
 
 import (
@@ -13,12 +14,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
-	"proxyware-lite/capture"
-	"proxyware-lite/panel"
+	"proxyware/capture"
+	"proxyware/panel"
 
 	ui "github.com/kasuganosora/ui"
 )
@@ -37,7 +40,46 @@ func main() {
 	sessionFile := flag.String("session-file", panel.DefaultSessionFile,
 		"会话 JSON 路径（自动保存、导入、导出共用）")
 	importPath := flag.String("import", "", "启动时导入此前导出的会话 JSON 文件")
+	importHAR := flag.String("import-har", "", "启动时导入 HAR 1.2 文件")
+	reportCSV := flag.String("report-csv", "", "配合 -check：导出 CSV 会话表")
+	reportMD := flag.String("report-md", "", "配合 -check：导出 Markdown 抓包报告")
+
+	// TLS interception is opt-in: it requires the operator to trust a local
+	// CA, which is a privileged decision rather than a default behaviour.
+	mitm := flag.Bool("mitm", false, "启用本地 CA 的 HTTPS 解密（需先信任 CA 证书）")
+	caDir := flag.String("ca-dir", "", "本地 CA 目录（默认使用用户配置目录）")
+	mitmHosts := flag.String("mitm-hosts", "", "仅解密这些主机（逗号分隔，空表示全部）")
+	mitmBypass := flag.String("mitm-bypass", "", "始终透传这些主机（逗号分隔）")
+	insecureUpstream := flag.Bool("insecure-upstream", false, "跳过上游 TLS 证书校验（自签源站）")
+	rulesFile := flag.String("rules", "", "规则 JSON 文件路径（启用持久化）")
+	breakpointsFile := flag.String("breakpoints", "", "断点规则 JSON 文件路径")
+	spoolDir := flag.String("spool-dir", "", "把超过预览上限的完整响应体落盘到该目录")
+
+	headless := flag.Bool("headless", false, "无图形界面：仅启动代理并等待 Ctrl+C（跨平台可用）")
+	systemGuide := flag.Bool("system-proxy-guide", false, "打印系统代理 / PAC 配置命令")
+	applySystem := flag.Bool("apply-system-proxy", false, "显式修改系统代理设置（需管理员权限）")
+	restoreSystem := flag.Bool("restore-system-proxy", false, "关闭先前设置的系统代理后退出")
 	flag.Parse()
+
+	if *restoreSystem {
+		if err := capture.RestoreSystemProxy(); err != nil {
+			fmt.Fprintf(os.Stderr, "关闭系统代理失败：%v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("系统代理已关闭")
+		return
+	}
+
+	// The guide is a read-only query. It must return before any listener or
+	// GUI is created: otherwise it reserves the proxy port, fails when that
+	// port is in use, and then blocks forever on the Metal run loop.
+	if *systemGuide && !*applySystem {
+		if err := printSystemProxyGuide(*addr); err != nil {
+			fmt.Fprintf(os.Stderr, "系统代理配置无效：%v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	bt, err := parseBackend(*backend)
 	if err != nil {
@@ -56,27 +98,76 @@ func main() {
 		fmt.Fprintf(os.Stderr, "错误：%v\n", err)
 		os.Exit(1)
 	}
+	if *importHAR != "" {
+		n, err := store.ImportHAR(*importHAR)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "导入 HAR 失败：%v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("已导入 %d 条 HAR 会话\n", n)
+	}
+
 	proxy := capture.NewProxy(*addr, store)
+	if err := configureProxy(proxy, proxyOptions{
+		InsecureUpstream: *insecureUpstream,
+		RulesFile:        *rulesFile,
+		BreakpointsFile:  *breakpointsFile,
+		SpoolDir:         *spoolDir,
+		MITM:             *mitm,
+		CADir:            *caDir,
+		MITMHosts:        *mitmHosts,
+		MITMBypass:       *mitmBypass,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "代理配置失败：%v\n", err)
+		os.Exit(1)
+	}
 	if err := proxy.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "错误：%v\n", err)
 		os.Exit(1)
 	}
 	defer proxy.Stop()
 
+	sysCfg, err := capture.SystemProxyConfigFromAddr(proxy.ListenAddr())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "系统代理配置无效：%v\n", err)
+		os.Exit(1)
+	}
+	// Serving a PAC file is read-only and harmless, so it is always on.
+	proxy.EnablePAC(sysCfg)
+	if *applySystem {
+		fmt.Print(capture.SystemProxyGuide(sysCfg))
+		if err := capture.ApplySystemProxy(sysCfg); err != nil {
+			fmt.Fprintf(os.Stderr, "设置系统代理失败：%v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("系统代理已启用；退出前可执行 -restore-system-proxy 关闭。")
+	}
+
 	if *check {
 		os.Exit(runCheck(store, proxy, replayOptions{
 			ID: *replayID, Method: *replayMethod, URL: *replayURL, Body: *replayBody,
+			ReportCSV: *reportCSV, ReportMD: *reportMD,
 		}))
 	}
 
+	if *headless {
+		fmt.Printf("Proxyware 无界面模式，代理监听 %s\nPAC：%s\n按 Ctrl+C 退出\n",
+			proxy.ListenAddr(), sysCfg.PACURL)
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, os.Interrupt)
+		<-ch
+		fmt.Println("\n正在停止代理…")
+		return
+	}
+
 	app, err := ui.NewApp(ui.AppOptions{
-		Title:   "Proxyware Lite",
+		Title:   "Proxyware",
 		Width:   1280,
 		Height:  800,
 		Backend: bt,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "界面初始化失败：%v\n", err)
+		fmt.Fprintf(os.Stderr, "界面初始化失败（可用 -headless 无界面运行）：%v\n", err)
 		os.Exit(1)
 	}
 	defer app.Destroy()
@@ -96,12 +187,29 @@ func main() {
 		}()
 	}
 
-	fmt.Printf("Proxyware Lite 已启动，代理监听 %s\n", proxy.ListenAddr())
-	fmt.Println("把客户端代理设为该地址即可抓包；HTTPS 走 CONNECT 隧道（不解密）。")
+	fmt.Printf("Proxyware 已启动，代理监听 %s\n", proxy.ListenAddr())
+	fmt.Printf("把客户端代理设为该地址即可抓包；PAC：%s\n", sysCfg.PACURL)
+	if proxy.MITMEnabled() {
+		fmt.Println("HTTPS 解密已启用；未匹配的 CONNECT 仍以隧道透传。")
+	} else {
+		fmt.Println("HTTPS 走 CONNECT 隧道（加 -mitm 可开启解密）。")
+	}
 	if err := app.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "运行出错：%v\n", err)
 		os.Exit(1)
 	}
+}
+
+// printSystemProxyGuide resolves the PAC/configuration instructions from the
+// configured listen address. It is deliberately side-effect free: no socket,
+// no CA file, no windowing backend.
+func printSystemProxyGuide(addr string) error {
+	cfg, err := capture.SystemProxyConfigFromAddr(addr)
+	if err != nil {
+		return err
+	}
+	fmt.Print(capture.SystemProxyGuide(cfg))
+	return nil
 }
 
 func parseBackend(name string) (ui.BackendType, error) {
@@ -122,6 +230,71 @@ func parseBackend(name string) (ui.BackendType, error) {
 	default:
 		return ui.BackendAuto, fmt.Errorf("未知后端 %q（可选 auto / metal / vulkan / gl）", name)
 	}
+}
+
+// proxyOptions is the headless/GUI-independent wiring of the capture kernel.
+// Keeping it separate makes every new kernel feature testable without a GUI.
+type proxyOptions struct {
+	InsecureUpstream bool
+	RulesFile        string
+	BreakpointsFile  string
+	SpoolDir         string
+	MITM             bool
+	CADir            string
+	MITMHosts        string
+	MITMBypass       string
+}
+
+func configureProxy(p *capture.Proxy, o proxyOptions) error {
+	if o.InsecureUpstream {
+		if err := p.SetInsecureUpstream(true); err != nil {
+			return err
+		}
+	}
+	if o.RulesFile != "" {
+		if err := p.Rules.SetPath(o.RulesFile); err != nil {
+			return fmt.Errorf("加载规则失败: %w", err)
+		}
+	}
+	if o.BreakpointsFile != "" {
+		if err := p.Breakpoints.SetPath(o.BreakpointsFile); err != nil {
+			return fmt.Errorf("加载断点失败: %w", err)
+		}
+	}
+	if o.SpoolDir != "" {
+		if err := p.SetSpoolDir(o.SpoolDir); err != nil {
+			return err
+		}
+	}
+	if o.MITM {
+		dir := o.CADir
+		if dir == "" {
+			dir = defaultCADir()
+		}
+		if err := p.EnableMITM(dir); err != nil {
+			return fmt.Errorf("启用 HTTPS 解密失败: %w", err)
+		}
+		p.SetMITMHosts(splitList(o.MITMHosts), splitList(o.MITMBypass))
+		fmt.Println(p.CA().InstallGuide())
+	}
+	return nil
+}
+
+func defaultCADir() string {
+	if dir, err := os.UserConfigDir(); err == nil {
+		return filepath.Join(dir, "proxyware", "ca")
+	}
+	return ".proxyware-ca"
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if v := strings.TrimSpace(part); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // storeOptions wires the second-layer persistence features into startup.
@@ -161,10 +334,12 @@ func applyStoreOptions(store *capture.Store, opts storeOptions) error {
 // replayOptions carries the CLI form of "specify a request": pick a captured
 // session by #ID, then optionally override any part of the request.
 type replayOptions struct {
-	ID     int
-	Method string
-	URL    string
-	Body   string
+	ID        int
+	Method    string
+	URL       string
+	Body      string
+	ReportCSV string
+	ReportMD  string
 }
 
 func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) int {
@@ -197,6 +372,20 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 			return 1
 		}
 	}
+	if opts.ReportCSV != "" {
+		if _, err := store.ExportCSV(opts.ReportCSV); err != nil {
+			fmt.Fprintf(os.Stderr, "导出 CSV 失败：%v\n", err)
+			return 1
+		}
+		fmt.Printf("已导出 CSV：%s\n", opts.ReportCSV)
+	}
+	if opts.ReportMD != "" {
+		if _, err := store.ExportMarkdown(opts.ReportMD); err != nil {
+			fmt.Fprintf(os.Stderr, "导出报告失败：%v\n", err)
+			return 1
+		}
+		fmt.Printf("已导出报告：%s\n", opts.ReportMD)
+	}
 	return 0
 }
 
@@ -211,7 +400,7 @@ func replayFromCLI(store *capture.Store, proxy *capture.Proxy, opts replayOption
 		return fmt.Errorf("找不到会话 #%d", opts.ID)
 	}
 	if rec.Tunnel {
-		return fmt.Errorf("CONNECT 隧道会话无法回放（HTTPS 未解密）")
+		return fmt.Errorf("未解密的 CONNECT 隧道会话无法回放（可加 -mitm 抓到明文后再回放）")
 	}
 	spec := capture.ReplaySpecFromRecord(rec, rec.RawBody(true))
 

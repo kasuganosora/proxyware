@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	localcapture "proxyware-lite/capture"
+	localcapture "proxyware/capture"
 
 	ui "github.com/kasuganosora/ui"
 	"github.com/kasuganosora/ui/core"
@@ -54,7 +54,7 @@ func newTestEnv(t *testing.T, width, height int) *testEnv {
 		t.Fatalf("platform init: %v", err)
 	}
 	win, err := plat.CreateWindow(platform.WindowOptions{
-		Title: "Proxyware Lite visual test", Width: width, Height: height,
+		Title: "Proxyware visual test", Width: width, Height: height,
 		Resizable: false, Visible: false, Decorated: true,
 	})
 	if err != nil {
@@ -340,7 +340,7 @@ func TestWindowRealFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("screenshot: %v", err)
 	}
-	path := "/tmp/proxyware_lite_ui.png"
+	path := "/tmp/proxyware_ui.png"
 	if err := imagecapture.SavePNG(img, path); err != nil {
 		t.Fatalf("save screenshot: %v", err)
 	}
@@ -382,7 +382,7 @@ func TestWindowHexFrame(t *testing.T) {
 	if err != nil {
 		t.Fatalf("screenshot: %v", err)
 	}
-	path := "/tmp/proxyware_lite_hex.png"
+	path := "/tmp/proxyware_hex.png"
 	if err := imagecapture.SavePNG(img, path); err != nil {
 		t.Fatalf("save screenshot: %v", err)
 	}

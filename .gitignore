@@ -3,8 +3,14 @@ proxyware-sessions.json
 proxyware-sessions.har
 proxyware-selected.sh
 
-# Local build output
-/proxyware-lite
+# Local build output. `make cross` writes ~140MB of binaries into dist/.
+/proxyware
+/dist/
+
+# A local CA private key may be generated inside the checkout when -ca-dir
+# is set explicitly. It must never reach the repository.
+proxyware-ca.pem
+proxyware-ca-key.pem
 
 # Developer-only workspace override. It points at the sibling ui checkout so
 # both repositories can be edited together; it stays uncommitted so a fresh

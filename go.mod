@@ -1,4 +1,4 @@
-module proxyware-lite
+module proxyware
 
 go 1.25.0
 

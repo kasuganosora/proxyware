@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"proxyware-lite/capture"
+	"proxyware/capture"
 
 	"github.com/kasuganosora/ui/widget"
 )
@@ -16,20 +16,44 @@ import (
 // the UI library and only needed a host to wire them up. Keeping them in one
 // struct leaves the original window.go layout logic readable.
 type extras struct {
-	viewTabs  *widget.Tabs
-	ctxMenu   *widget.ContextMenu
-	toast     *widget.Notification
-	splitter  *widget.Splitter
-	diff      *widget.DiffView
-	plot      *widget.Plot
-	statsText *widget.Text
-	hostTree  *widget.Tree
-	hostInfo  *widget.Text
+	viewTabs *widget.Tabs
+	// tabsSpaceMD is the per-tab padding passed to the Tabs-only config. The
+	// frame test sums the tab headers against the available width so adding a
+	// ninth view cannot silently clip the last one.
+	tabsSpaceMD float32
+	ctxMenu     *widget.ContextMenu
+	toast       *widget.Notification
+	splitter    *widget.Splitter
+	diff        *widget.DiffView
+	plot        *widget.Plot
+	statsText   *widget.Text
+	hostTree    *widget.Tree
+	hostInfo    *widget.Text
 	// RangeInput draws only its track and thumbs; these labels show the
 	// current numeric window next to each slider.
 	durationLabel *widget.Text
 	sizeLabel     *widget.Text
-	all           []widget.Widget
+
+	// Rule and breakpoint views own the same detail rectangle as diff/stats/
+	// hosts, so no new CSS geometry is needed for the kernel features.
+	rulesTable      *widget.Table
+	rulesInfo       *widget.Text
+	ruleToggle      *widget.Button
+	ruleIDs         []string
+	ruleSelected    string
+	pausedTable     *widget.Table
+	pausedInfo      *widget.Text
+	pausedEditor    *widget.TextArea
+	pausedContinue  *widget.Button
+	pausedDrop      *widget.Button
+	pausedIDs       []string
+	pausedSelected  string
+	pausedEditorKey string
+	// pausedEditorOriginal is the untouched rendering; an unchanged editor
+	// must never replace a streaming body with a truncated preview.
+	pausedEditorOriginal string
+
+	all []widget.Widget
 
 	sortKey    string
 	sortDesc   bool
@@ -50,6 +74,13 @@ func (c *Controller) initExtras(parent appendable) {
 	cfg, tree := c.cfg, c.tree
 	e := &extras{splitRatio: 0.60}
 
+	// Eight tabs must fit the detail column. The library charges SpaceMD*2 per
+	// tab header; at the default 16 that is 256px of padding alone and the
+	// last tab ("暂停") is clipped. A Tabs-only config keeps the shared
+	// spacing for every other widget unchanged.
+	tabsCfg := *cfg
+	e.tabsSpaceMD = 8
+	tabsCfg.SpaceMD = e.tabsSpaceMD
 	e.viewTabs = widget.NewTabs(tree, []widget.TabPanel{
 		{Value: "text", Label: "Text"},
 		{Value: "hex", Label: "Hex"},
@@ -57,7 +88,9 @@ func (c *Controller) initExtras(parent appendable) {
 		{Value: "diff", Label: "对比"},
 		{Value: "stats", Label: "统计"},
 		{Value: "hosts", Label: "主机"},
-	}, cfg)
+		{Value: "rules", Label: "规则"},
+		{Value: "paused", Label: "暂停"},
+	}, &tabsCfg)
 	e.viewTabs.OnChange(func(v string) { c.setView(v) })
 
 	e.ctxMenu = widget.NewContextMenu(tree, cfg)
@@ -106,9 +139,81 @@ func (c *Controller) initExtras(parent appendable) {
 	e.sizeLabel.SetFontSize(12)
 	e.sizeLabel.SetColor(textMuted)
 
+	// --- kernel views: rules and paused breakpoints ---
+	rulesCfg := *cfg
+	rulesCfg.SpaceMD = 6
+	e.rulesTable = widget.NewTable(tree, []widget.TableColumn{
+		{ColKey: "name", Title: "名称", Width: 110, Ellipsis: true},
+		{ColKey: "kind", Title: "类型", Width: 118},
+		{ColKey: "state", Title: "状态", Width: 70, Align: widget.TableAlignCenter},
+		{ColKey: "match", Title: "匹配", Width: 0, Ellipsis: true},
+	}, &rulesCfg)
+	e.rulesTable.SetRowHeight(28)
+	e.rulesTable.SetStripe(true)
+	e.rulesTable.SetHover(true)
+	e.rulesTable.OnRowClick(func(ctx widget.RowEventContext) {
+		if ctx.RowIndex >= 0 && ctx.RowIndex < len(e.ruleIDs) {
+			e.ruleSelected = e.ruleIDs[ctx.RowIndex]
+		}
+	})
+	e.rulesInfo = widget.NewText(tree, "", cfg)
+	e.rulesInfo.SetFontSize(12)
+	e.rulesInfo.SetColor(textMuted)
+	e.ruleToggle = widget.NewButton(tree, "启用 / 停用", cfg)
+	e.ruleToggle.OnClick(func() {
+		if e.ruleSelected == "" {
+			c.postMessage("请先点选一条规则")
+			return
+		}
+		on := false
+		for _, r := range c.proxy.Rules.List() {
+			if r.ID == e.ruleSelected {
+				on = !r.Enabled
+			}
+		}
+		if ok, err := c.proxy.Rules.SetEnabled(e.ruleSelected, on); err != nil || !ok {
+			c.postMessage("切换规则失败")
+			return
+		}
+		c.postMessage("规则状态已更新")
+		c.refreshExtras()
+	})
+
+	e.pausedTable = widget.NewTable(tree, []widget.TableColumn{
+		{ColKey: "id", Title: "#", Width: 60},
+		{ColKey: "phase", Title: "阶段", Width: 80},
+		{ColKey: "method", Title: "方法", Width: 80},
+		{ColKey: "url", Title: "URL", Width: 0, Ellipsis: true},
+		{ColKey: "rule", Title: "断点", Width: 110, Ellipsis: true},
+	}, &rulesCfg)
+	e.pausedTable.SetRowHeight(28)
+	e.pausedTable.SetStripe(true)
+	e.pausedTable.SetHover(true)
+	e.pausedTable.OnRowClick(func(ctx widget.RowEventContext) {
+		if ctx.RowIndex < 0 || ctx.RowIndex >= len(e.pausedIDs) {
+			return
+		}
+		e.pausedSelected = e.pausedIDs[ctx.RowIndex]
+		for _, p := range c.proxy.Breakpoints.PendingList() {
+			if p.ID == e.pausedSelected {
+				e.loadPendingEditor(p)
+			}
+		}
+	})
+	e.pausedInfo = widget.NewText(tree, "", cfg)
+	e.pausedInfo.SetFontSize(12)
+	e.pausedInfo.SetColor(textMuted)
+	e.pausedEditor = widget.NewTextArea(tree, cfg)
+	e.pausedContinue = widget.NewButton(tree, "放行", cfg)
+	e.pausedContinue.OnClick(func() { c.resolveSelectedPending(capture.BreakContinue) })
+	e.pausedDrop = widget.NewButton(tree, "丢弃", cfg)
+	e.pausedDrop.OnClick(func() { c.resolveSelectedPending(capture.BreakDrop) })
+
 	e.all = []widget.Widget{
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
+		e.rulesTable, e.rulesInfo, e.ruleToggle,
+		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop,
 	}
 	for _, w := range e.all {
 		absolute(w)
@@ -236,6 +341,17 @@ func (c *Controller) buildContextMenu() {
 	item("复制选中行", func() { c.copySelectedRows() })
 	item("重放此请求", func() { c.replayRecord(e.menuRecord) })
 	item("导出选中会话", func() { c.exportSelected() })
+	item("标记为重点", func() {
+		if c.store.AddTag(e.menuRecord, "重点") {
+			c.postMessage(fmt.Sprintf("已标记 #%d", e.menuRecord))
+		}
+	})
+	item("删除此会话", func() {
+		if n := c.store.Delete(e.menuRecord); n > 0 {
+			c.loadedKey = ""
+			c.postMessage(fmt.Sprintf("已删除 #%d", e.menuRecord))
+		}
+	})
 	item("查看 Hex", func() {
 		if i := c.indexOfID(e.menuRecord); i >= 0 {
 			c.selectRecordIndex(i)
@@ -391,7 +507,7 @@ func (c *Controller) replayRecord(id int) {
 	}
 	rec := c.records[i]
 	if rec.Tunnel {
-		c.postMessage("CONNECT 隧道会话无法重放（HTTPS 未解密）")
+		c.postMessage("未解密的 CONNECT 隧道会话无法回放")
 		return
 	}
 	// Send the captured request bytes, not an empty body. If this record is
@@ -532,7 +648,9 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 			c.set(item, 0, 0, 0, 0)
 		}
 	}
-	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo)
+	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
+		e.rulesTable, e.rulesInfo, e.ruleToggle,
+		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop)
 	switch c.view {
 	case "diff":
 		c.set(e.diff, dx, detailY, dw, detailH)
@@ -542,6 +660,25 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	case "hosts":
 		c.set(e.hostInfo, dx, detailY, dw, 22)
 		c.set(e.hostTree, dx, detailY+28, dw, detailH-28)
+	case "rules":
+		c.set(e.rulesInfo, dx, detailY, dw, 22)
+		c.set(e.rulesTable, dx, detailY+28, dw, detailH-72)
+		c.set(e.ruleToggle, dx, detailY+detailH-38, 128, 30)
+	case "paused":
+		tableH := detailH * 0.38
+		if tableH < 90 {
+			tableH = 90
+		}
+		c.set(e.pausedInfo, dx, detailY, dw, 22)
+		c.set(e.pausedTable, dx, detailY+28, dw, tableH)
+		editorY := detailY + 28 + tableH + 8
+		editorH := detailH - (editorY - detailY) - 40
+		if editorH < 60 {
+			editorH = 60
+		}
+		c.set(e.pausedEditor, dx, editorY, dw, editorH)
+		c.set(e.pausedContinue, dx, detailY+detailH-36, 96, 30)
+		c.set(e.pausedDrop, dx+104, detailY+detailH-36, 96, 30)
 	}
 }
 
@@ -586,6 +723,8 @@ func (c *Controller) refreshExtras() {
 			st.ByStatus["5xx"], st.ByStatus["TUNNEL"]))
 	case "hosts":
 		c.rebuildHostTree()
+	case "rules", "paused":
+		c.refreshKernelViews()
 	}
 }
 
@@ -654,7 +793,7 @@ func (c *Controller) showToast(msg string) {
 	if c.ex == nil || msg == "" {
 		return
 	}
-	c.ex.toast.SetTitle("Proxyware Lite")
+	c.ex.toast.SetTitle("Proxyware")
 	// The 300pt panel fits roughly 18 CJK glyphs on one line; a longer
 	// message is clipped mid-sentence instead of reading as a complete hint.
 	c.ex.toast.SetContent(shorten(msg, 18))
@@ -670,7 +809,7 @@ func (c *Controller) showToast(msg string) {
 // place() and updateDetail() cannot disagree about which surface is active.
 func (c *Controller) extraViewsActive() bool {
 	switch c.view {
-	case "diff", "stats", "hosts":
+	case "diff", "stats", "hosts", "rules", "paused":
 		return true
 	}
 	return false

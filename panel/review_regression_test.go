@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	localcapture "proxyware-lite/capture"
+	localcapture "proxyware/capture"
 
 	"github.com/kasuganosora/ui/core"
 	"github.com/kasuganosora/ui/event"

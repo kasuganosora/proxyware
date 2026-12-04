@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"proxyware-lite/capture"
+	"proxyware/capture"
 )
 
 // The two sliders use display units, not wire units: milliseconds for latency
