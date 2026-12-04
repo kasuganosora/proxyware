@@ -1,0 +1,163 @@
+package panel
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	imagecapture "github.com/kasuganosora/ui/render/capture"
+	"github.com/kasuganosora/ui/widget"
+	localcapture "proxyware/capture"
+)
+
+// renderKernelFrame produces a real Metal frame for the kernel views. Layout
+// assertions alone cannot catch a view whose widgets are stacked at zero
+// bounds or whose text is clipped at 2x DPI, so these frames are inspected.
+func renderKernelFrame(t *testing.T, view, path string) {
+	t.Helper()
+	env := newTestEnv(t, 1280, 800)
+	defer env.close()
+
+	store := localcapture.NewStore()
+	proxy := localcapture.NewProxy("127.0.0.1:0", store)
+	if err := proxy.Start(); err != nil {
+		t.Fatalf("proxy start: %v", err)
+	}
+	defer proxy.Stop()
+	if err := proxy.SelfTest(); err != nil {
+		t.Fatalf("self test: %v", err)
+	}
+
+	for _, r := range []localcapture.Rule{
+		{
+			Name: "拦截广告", Enabled: true, Kind: localcapture.RuleBlock,
+			Match:  localcapture.RuleMatch{Host: "ads.example.com", Path: "/track"},
+			Status: 403,
+		},
+		{
+			Name: "改写请求头", Enabled: true, Kind: localcapture.RuleRewrite,
+			Match:      localcapture.RuleMatch{Host: "api.example.com"},
+			SetHeaders: map[string]string{"X-Debug": "1"},
+		},
+		{
+			Name: "本地映射", Enabled: false, Kind: localcapture.RuleMapLocal,
+			Match:    localcapture.RuleMatch{Host: "example.com", Path: "/mock"},
+			FilePath: "/tmp/mock.json", Status: 200,
+		},
+	} {
+		if _, err := proxy.Rules.Upsert(r); err != nil {
+			t.Fatalf("upsert rule %q: %v", r.Name, err)
+		}
+	}
+
+	if view == "paused" {
+		if _, err := proxy.Breakpoints.Upsert(localcapture.BreakpointRule{
+			Name: "暂停写请求", Enabled: true, Phase: localcapture.BreakRequest,
+		}); err != nil {
+			t.Fatalf("upsert breakpoint: %v", err)
+		}
+		req, _ := http.NewRequest("POST", "http://api.example.com/v1/orders",
+			strings.NewReader(`{"item":"widget","qty":2}`))
+		req.Header.Set("Content-Type", "application/json")
+		go func() {
+			_, _, _ = proxy.Breakpoints.Intercept("request", 42, req, nil,
+				[]byte(`{"item":"widget","qty":2}`))
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if proxy.Breakpoints.PendingCount() > 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if proxy.Breakpoints.PendingCount() == 0 {
+			t.Fatal("no pending exchange for the paused frame")
+		}
+		defer func() {
+			for _, p := range proxy.Breakpoints.PendingList() {
+				proxy.Breakpoints.Resolve(p.ID, localcapture.BreakDrop, localcapture.BreakEdit{})
+			}
+		}()
+	}
+
+	c, root := newController(t, env.tree, env.cfg, store, proxy)
+	c.refresh()
+	c.selected = 0
+	c.loadedKey = ""
+	c.setView(view)
+	c.Layout(env.tree, root, float32(env.width), float32(env.height))
+
+	// A tab header is measured text + SpaceMD*2. If the sum exceeds the
+	// Tabs bounds the trailing views are silently clipped, which is exactly
+	// what the first real frame exposed for "暂停".
+	var tabsWidth float32
+	for _, tab := range c.ex.viewTabs.List() {
+		tabsWidth += env.cfg.TextRenderer.MeasureText(tab.Label, env.cfg.FontSize) + c.ex.tabsSpaceMD*2
+	}
+	if b := env.tree.Get(c.ex.viewTabs.ElementID()).Layout().Bounds; tabsWidth > b.Width {
+		t.Errorf("%s view: %d tab headers need %.0fpx but only %.0fpx is available; the last tab would be clipped",
+			view, len(c.ex.viewTabs.List()), tabsWidth, b.Width)
+	}
+
+	var checks []struct {
+		name string
+		w    widget.Widget
+	}
+	if view == "rules" {
+		checks = []struct {
+			name string
+			w    widget.Widget
+		}{
+			{"rulesInfo", c.ex.rulesInfo},
+			{"rulesTable", c.ex.rulesTable},
+			{"ruleToggle", c.ex.ruleToggle},
+		}
+	} else {
+		checks = []struct {
+			name string
+			w    widget.Widget
+		}{
+			{"pausedInfo", c.ex.pausedInfo},
+			{"pausedTable", c.ex.pausedTable},
+			{"pausedEditor", c.ex.pausedEditor},
+			{"pausedContinue", c.ex.pausedContinue},
+			{"pausedDrop", c.ex.pausedDrop},
+		}
+	}
+	for _, item := range checks {
+		b := env.tree.Get(item.w.ElementID()).Layout().Bounds
+		if b.Width <= 0 || b.Height <= 0 {
+			t.Errorf("%s view: %s has empty bounds %.0fx%.0f", view, item.name, b.Width, b.Height)
+		}
+	}
+	if view == "paused" {
+		a := env.tree.Get(c.ex.pausedContinue.ElementID()).Layout().Bounds
+		b := env.tree.Get(c.ex.pausedDrop.ElementID()).Layout().Bounds
+		if b.X < a.X+a.Width {
+			t.Errorf("paused action buttons overlap: continue %.0f+%.0f, drop at %.0f",
+				a.X, a.Width, b.X)
+		}
+	}
+
+	env.renderFrames(root, 3)
+	img, err := imagecapture.Screenshot(env.backend)
+	if err != nil {
+		t.Fatalf("screenshot: %v", err)
+	}
+	if err := imagecapture.SavePNG(img, path); err != nil {
+		t.Fatalf("save screenshot: %v", err)
+	}
+	t.Logf("%s frame saved: %s (%dx%d)", view, path, img.Bounds().Dx(), img.Bounds().Dy())
+	if n := distinctColors(img); n < 20 {
+		t.Errorf("%s frame looks blank: %d distinct colors", view, n)
+	}
+}
+
+func TestWindowRulesFrame(t *testing.T) {
+	renderKernelFrame(t, "rules", "/tmp/proxyware_rules.png")
+}
+
+func TestWindowPausedFrame(t *testing.T) {
+	renderKernelFrame(t, "paused", "/tmp/proxyware_paused.png")
+}
