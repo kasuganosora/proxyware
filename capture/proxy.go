@@ -220,7 +220,10 @@ func (p *Proxy) PACConfig() (SystemProxyConfig, bool) {
 }
 
 func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet && r.URL.Path == "/proxy.pac" {
+	// The PAC endpoint belongs to the proxy itself. In forward-proxy mode an
+	// absolute-form GET /proxy.pac is a genuine request to some origin and
+	// must reach the exchange pipeline instead of being shadowed here.
+	if r.Method == http.MethodGet && !r.URL.IsAbs() && r.URL.Path == "/proxy.pac" {
 		if c, ok := p.PACConfig(); ok {
 			ServePAC(c)(w, r)
 			return
