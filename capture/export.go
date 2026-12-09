@@ -13,29 +13,34 @@ import (
 // previews are written as hex strings rather than JSON's base64 default so
 // the file can be diffed and pasted straight into a hex editor.
 type exportedSession struct {
-	ID            int      `json:"id"`
-	Source        string   `json:"source"`
-	StartedAt     string   `json:"started_at"`
-	Method        string   `json:"method"`
-	URL           string   `json:"url"`
-	Host          string   `json:"host"`
-	Path          string   `json:"path"`
-	Scheme        string   `json:"scheme"`
-	Status        string   `json:"status"`
-	Reason        string   `json:"reason"`
-	DurationMS    float64  `json:"duration_ms"`
-	ReqSize       int      `json:"request_bytes"`
-	RespSize      int      `json:"response_bytes"`
-	Tunnel        bool     `json:"tunnel"`
-	ReplayOf      int      `json:"replay_of,omitempty"`
-	Error         string   `json:"error,omitempty"`
-	ReqHeaders    []Header `json:"request_headers"`
-	RespHeaders   []Header `json:"response_headers"`
-	ReqBody       string   `json:"request_body"`
-	RespBody      string   `json:"response_body"`
-	ReqHex        string   `json:"request_hex"`
-	RespHex       string   `json:"response_hex"`
+	ID          int      `json:"id"`
+	Source      string   `json:"source"`
+	StartedAt   string   `json:"started_at"`
+	Method      string   `json:"method"`
+	URL         string   `json:"url"`
+	Host        string   `json:"host"`
+	Path        string   `json:"path"`
+	Scheme      string   `json:"scheme"`
+	Status      string   `json:"status"`
+	Reason      string   `json:"reason"`
+	DurationMS  float64  `json:"duration_ms"`
+	ReqSize     int      `json:"request_bytes"`
+	RespSize    int      `json:"response_bytes"`
+	Tunnel      bool     `json:"tunnel"`
+	ReplayOf    int      `json:"replay_of,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	ReqHeaders  []Header `json:"request_headers"`
+	RespHeaders []Header `json:"response_headers"`
+	ReqBody     string   `json:"request_body"`
+	RespBody    string   `json:"response_body"`
+	ReqHex      string   `json:"request_hex"`
+	RespHex     string   `json:"response_hex"`
+	// BodyTruncated is the legacy combined flag, kept for readers of older
+	// files. The two per-side fields below preserve the exact state; pointers
+	// distinguish "field absent (old file)" from an explicit false.
 	BodyTruncated bool     `json:"body_preview_truncated"`
+	ReqTrunc      *bool    `json:"request_body_preview_truncated,omitempty"`
+	RespTrunc     *bool    `json:"response_body_preview_truncated,omitempty"`
 	Proto         string   `json:"proto,omitempty"`
 	MITM          bool     `json:"mitm,omitempty"`
 	ClientAddr    string   `json:"client_addr,omitempty"`
@@ -46,6 +51,8 @@ type exportedSession struct {
 	Frames        []Frame  `json:"frames,omitempty"`
 	BodyPath      string   `json:"body_path,omitempty"`
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 const sessionTimeLayout = "2006-01-02T15:04:05.000Z07:00"
 
@@ -74,6 +81,8 @@ func toExported(r *Record) exportedSession {
 		ReqHex:        hex.EncodeToString(r.ReqRaw),
 		RespHex:       hex.EncodeToString(r.RespRaw),
 		BodyTruncated: r.ReqTrunc || r.RespTrunc,
+		ReqTrunc:      boolPtr(r.ReqTrunc),
+		RespTrunc:     boolPtr(r.RespTrunc),
 		Proto:         r.Proto,
 		MITM:          r.MITM,
 		ClientAddr:    r.ClientAddr,

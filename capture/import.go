@@ -46,8 +46,17 @@ func parseImportJSON(path string) ([]*Record, error) {
 		// Exports already contain capped previews, but a hand-edited or older
 		// file may not. Enforce the cap here too so importing cannot bypass the
 		// in-memory limit that captured sessions obey.
-		reqTrunc := e.BodyTruncated || len(reqRaw) > MaxBodyBytes
-		respTrunc := e.BodyTruncated || len(respRaw) > MaxBodyBytes
+		// Prefer the per-side flags written by current exports; fall back to
+		// the legacy combined flag for older files, then to the actual bytes.
+		reqTrunc, respTrunc := e.BodyTruncated, e.BodyTruncated
+		if e.ReqTrunc != nil {
+			reqTrunc = *e.ReqTrunc
+		}
+		if e.RespTrunc != nil {
+			respTrunc = *e.RespTrunc
+		}
+		reqTrunc = reqTrunc || len(reqRaw) > MaxBodyBytes
+		respTrunc = respTrunc || len(respRaw) > MaxBodyBytes
 		reqPreview := previewBytes(reqRaw, reqTrunc, MaxBodyBytes)
 		respPreview := previewBytes(respRaw, respTrunc, MaxBodyBytes)
 		reqBody, respBody := e.ReqBody, e.RespBody
