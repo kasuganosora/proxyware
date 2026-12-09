@@ -122,6 +122,12 @@ type Controller struct {
 	serveErrorFn func() error
 	lastRunning  bool
 
+	// The kernel state text claims to be a live projection of the proxy's
+	// getters, but those getters emit no notification (unlike Store.Changed
+	// and Breakpoints.Changes). Layout() therefore compares a cheap signature
+	// every frame so out-of-band changes like SetMITMHosts still show up.
+	lastKernelState string
+
 	// Hex edits are kept per (record, side) so switching tabs and frames does
 	// not discard them, and replay can pick up the edited request bytes.
 	edited    map[string][]byte
@@ -1159,6 +1165,20 @@ func (c *Controller) refresh() {
 	// stable record ID and resolve it again against the new snapshot.
 	prevID := c.selectedID()
 	c.records = c.store.Snapshot()
+	// The comparison pins are stable IDs held in the GUI, but Delete/Clear,
+	// MaxSessions eviction and replace-imports can remove their records in the
+	// kernel. A stale pin renders an empty side with a dead #ID in the header
+	// instead of the "pick a side" hint.
+	if c.ex != nil && (c.ex.diffLeft != 0 || c.ex.diffRight != 0) {
+		if c.indexOfID(c.ex.diffLeft) < 0 {
+			c.ex.diffLeft = 0
+			c.loadedKey = ""
+		}
+		if c.indexOfID(c.ex.diffRight) < 0 {
+			c.ex.diffRight = 0
+			c.loadedKey = ""
+		}
+	}
 	// A session deleted, cleared or evicted by MaxSessions also loses its
 	// spool file and its Hex edits. Both caches must follow the kernel's
 	// record set, or the GUI keeps full body bytes for dead sessions forever
@@ -1358,13 +1378,33 @@ func (c *Controller) syncServeError() bool {
 	return true
 }
 
+// kernelStateSignature is the exact set of getters updateKernelState()
+// renders. It is deliberately a string comparison rather than a widget
+// repaint: SetText/SetContent would mark the tree dirty on every frame.
+func (c *Controller) kernelStateSignature() string {
+	fp := ""
+	if ca := c.proxy.CA(); ca != nil {
+		fp = ca.Fingerprint()
+	}
+	allow, bypass := c.proxy.MITMHosts()
+	return fmt.Sprintf("%t|%s|%s|%s|%s|%s", c.proxy.MITMEnabled(), fp,
+		strings.Join(allow, ","), strings.Join(bypass, ","),
+		c.proxy.SpoolDir(), c.proxy.Breakpoints.Timeout())
+}
+
 // syncProxyState reconciles everything the toolbar label depends on. A proxy
 // can also be started/stopped outside the toggle button (tests, CLI wiring),
-// so Running() is tracked alongside the serve error.
+// so Running() is tracked alongside the serve error, and the kernel getters
+// are tracked independently of any store notification.
 func (c *Controller) syncProxyState() bool {
 	changed := c.syncServeError()
 	if running := c.proxy.Running(); running != c.lastRunning {
 		c.lastRunning = running
+		changed = true
+	}
+	if key := c.kernelStateSignature(); key != c.lastKernelState {
+		c.lastKernelState = key
+		c.updateKernelState()
 		changed = true
 	}
 	return changed
