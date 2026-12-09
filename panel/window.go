@@ -733,6 +733,35 @@ func (c *Controller) RunImportJSON() {
 	}()
 }
 
+// deleteFiltered exposes Store.DeleteMatching's intent through the GUI's
+// *actual* visible set. The kernel's Filter only knows field/range
+// constraints; the GUI also applies the quick error/tunnel buttons, the
+// hosts-tree selection and the slider ranges. Calling DeleteMatching with
+// currentFilter() would delete sessions the operator never saw selected.
+func (c *Controller) deleteFiltered() {
+	hasFilter := strings.TrimSpace(c.query) != "" || c.currentFilter().IsStructured() ||
+		c.quick != "" || c.rangeFilterActive()
+	if c.ex != nil && len(c.ex.hostFilters) > 0 {
+		hasFilter = true
+	}
+	if !hasFilter {
+		c.postMessage("请先输入筛选条件，再删除筛选结果")
+		return
+	}
+	if len(c.visible) == 0 {
+		c.postMessage("当前筛选没有匹配会话")
+		return
+	}
+	ids := make([]int, 0, len(c.visible))
+	for _, idx := range c.visible {
+		ids = append(ids, c.records[idx].ID)
+	}
+	n := c.store.Delete(ids...)
+	c.loadedKey = ""
+	c.refresh()
+	c.postMessage(fmt.Sprintf("已删除 %d 条筛选结果", n))
+}
+
 // CopyProxySetup is the GUI path to the kernel's read-only setup metadata.
 // PACConfig and the CA install guide were only printed to stdout at startup,
 // which is invisible when the app is launched without a terminal; the System

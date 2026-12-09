@@ -153,7 +153,8 @@ func TestStatsReportButtonsRealFrame(t *testing.T) {
 	c.Layout(env.tree, root, float32(env.width), float32(env.height))
 	plot := env.tree.Get(c.ex.plot.ElementID()).Layout().Bounds
 	summary := env.tree.Get(c.ex.statsText.ElementID()).Layout().Bounds
-	buttons := []*widget.Button{c.ex.reportCSVBtn, c.ex.reportMDBtn, c.ex.importHARBtn}
+	buttons := []*widget.Button{c.ex.reportCSVBtn, c.ex.reportMDBtn, c.ex.importHARBtn,
+		c.ex.deleteFilteredBtn}
 	var prev uimath.Rect
 	for i, btn := range buttons {
 		b := env.tree.Get(btn.ElementID()).Layout().Bounds

@@ -30,9 +30,10 @@ type extras struct {
 	// Report actions live in the free lower half of the stats view. Adding
 	// them to the context menu instead would push the already-clamped popup
 	// past the status bar.
-	reportCSVBtn *widget.Button
-	reportMDBtn  *widget.Button
-	importHARBtn *widget.Button
+	reportCSVBtn     *widget.Button
+	reportMDBtn      *widget.Button
+	importHARBtn     *widget.Button
+	deleteFilteredBtn *widget.Button
 	hostTree     *widget.Tree
 	hostInfo    *widget.Text
 	// RangeInput draws only its track and thumbs; these labels show the
@@ -144,6 +145,8 @@ func (c *Controller) initExtras(parent appendable) {
 	e.reportMDBtn.OnClick(c.RunExportMarkdown)
 	e.importHARBtn = widget.NewButton(tree, "导入 HAR", cfg)
 	e.importHARBtn.OnClick(c.RunImportHAR)
+	e.deleteFilteredBtn = widget.NewButton(tree, "删除筛选", cfg)
+	e.deleteFilteredBtn.OnClick(c.deleteFiltered)
 	e.hostInfo = widget.NewText(tree, "", cfg)
 	e.hostInfo.SetFontSize(12)
 	e.hostInfo.SetColor(textMuted)
@@ -268,7 +271,7 @@ func (c *Controller) initExtras(parent appendable) {
 
 	e.all = []widget.Widget{
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
-		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn,
+		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
@@ -755,7 +758,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		}
 	}
 	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
-		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn,
+		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
 		e.breakRulesBtn,
@@ -779,6 +782,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.reportCSVBtn, dx, reportY, 112, 30)
 		c.set(e.reportMDBtn, dx+120, reportY, 112, 30)
 		c.set(e.importHARBtn, dx+240, reportY, 112, 30)
+		c.set(e.deleteFilteredBtn, dx+360, reportY, 112, 30)
 	case "hosts":
 		c.set(e.hostInfo, dx, detailY, dw, 22)
 		c.set(e.hostTree, dx, detailY+28, dw, detailH-28)
