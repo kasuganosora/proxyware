@@ -2,6 +2,7 @@ package capture
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -35,6 +36,12 @@ type Proxy struct {
 	ln      net.Listener
 	srv     *http.Server
 	running atomic.Bool
+
+	// serveMu guards the last unexpected Serve() failure. A listener that
+	// dies on its own produces no store notification, so the GUI polls this
+	// on its per-frame layout hook instead of claiming "监听中" forever.
+	serveMu  sync.RWMutex
+	serveErr error
 
 	// TLS interception state is guarded separately: it is read on every
 	// CONNECT while the GUI may toggle the allow list.
@@ -95,6 +102,14 @@ func (p *Proxy) SetInsecureUpstream(skip bool) error {
 // Running reports whether the listener is up.
 func (p *Proxy) Running() bool { return p.running.Load() }
 
+// ServeError returns the last unexpected Serve() failure, or nil when the
+// proxy was stopped deliberately (or has been restarted since).
+func (p *Proxy) ServeError() error {
+	p.serveMu.RLock()
+	defer p.serveMu.RUnlock()
+	return p.serveErr
+}
+
 // ListenAddr returns the actual bound address (useful when Addr ends in :0).
 func (p *Proxy) ListenAddr() string {
 	p.mu.Lock()
@@ -122,6 +137,9 @@ func (p *Proxy) Start() error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	p.srv = srv
+	p.serveMu.Lock()
+	p.serveErr = nil
+	p.serveMu.Unlock()
 	p.running.Store(true)
 	// Capture srv locally: a later Start() overwrites p.srv, and reading the
 	// field from this goroutine would then be an unsynchronised access.
@@ -129,9 +147,37 @@ func (p *Proxy) Start() error {
 	// net/http sees them.
 	dispatch := &h2DispatchListener{Listener: ln, proxy: p}
 	go func() {
-		_ = srv.Serve(dispatch)
+		err := srv.Serve(dispatch)
+		if err == nil || errors.Is(err, http.ErrServerClosed) {
+			return
+		}
+		p.recordServeFailure(srv, err)
 	}()
 	return nil
+}
+
+// recordServeFailure publishes a Serve() exit that was not caused by Stop().
+// A stale server (already replaced by Stop/Start) must not overwrite the
+// current state, so the check and the state change share p.mu.
+func (p *Proxy) recordServeFailure(srv *http.Server, err error) {
+	p.mu.Lock()
+	stale := p.srv != srv || !p.running.Load()
+	if !stale {
+		p.running.Store(false)
+		p.ln = nil
+		p.srv = nil
+	}
+	p.mu.Unlock()
+	if stale {
+		return
+	}
+	p.serveMu.Lock()
+	p.serveErr = err
+	p.serveMu.Unlock()
+	fmt.Printf("代理监听异常退出：%v\n", err)
+	// Match Stop(): release exchanges paused on a breakpoint so handlers do
+	// not stay blocked until their timeout.
+	p.Breakpoints.Close()
 }
 
 // Stop closes the listener and active connections.
@@ -142,6 +188,9 @@ func (p *Proxy) Stop() error {
 		return nil
 	}
 	p.running.Store(false)
+	p.serveMu.Lock()
+	p.serveErr = nil
+	p.serveMu.Unlock()
 	err := p.srv.Close()
 	p.ln = nil
 	// Release any exchange paused on a breakpoint; otherwise a stopped proxy

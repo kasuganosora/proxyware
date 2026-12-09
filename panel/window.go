@@ -105,6 +105,14 @@ type Controller struct {
 	scrollY  float32
 	messages chan string
 
+	// Mirrors Proxy.ServeError() on the GUI thread. Layout() is the only
+	// per-frame hook, and a dead listener emits no store notification.
+	// serveErrorFn is an injectable state source so the GUI contract can be
+	// tested without reaching into the capture package's internals.
+	serveErrText string
+	serveErrorFn func() error
+	lastRunning  bool
+
 	// Hex edits are kept per (record, side) so switching tabs and frames does
 	// not discard them, and replay can pick up the edited request bytes.
 	edited    map[string][]byte
@@ -178,9 +186,11 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		tree: tree, cfg: cfg,
 		store: store, proxy: proxy, root: root, frame: f,
 		selected: -1, mode: "response", view: "text",
-		messages:    make(chan string, 16),
-		edited:      make(map[string][]byte),
-		sessionFile: DefaultSessionFile, harFile: DefaultHARFile,
+		messages:     make(chan string, 16),
+		serveErrorFn: proxy.ServeError,
+		lastRunning:  proxy.Running(),
+		edited:       make(map[string][]byte),
+		sessionFile:  DefaultSessionFile, harFile: DefaultHARFile,
 		curlFile:     DefaultCurlFile,
 		htmlWarnings: f.warnings,
 	}
@@ -359,7 +369,15 @@ func (c *Controller) wire() {
 	})
 
 	c.toggleBtn.OnClick(func() {
-		if c.proxy.Running() {
+		c.syncServeError()
+		if c.serveErrText != "" {
+			// Start() clears the recorded failure once it binds again.
+			if err := c.proxy.Start(); err != nil {
+				c.postMessage("重启失败：" + err.Error())
+			} else {
+				c.postMessage("抓包已恢复")
+			}
+		} else if c.proxy.Running() {
 			_ = c.proxy.Stop()
 			c.postMessage("抓包已暂停")
 		} else if err := c.proxy.Start(); err != nil {
@@ -367,6 +385,7 @@ func (c *Controller) wire() {
 		} else {
 			c.postMessage("抓包已恢复")
 		}
+		c.syncProxyState()
 		c.updateState()
 		c.updateStatus()
 		c.tree.MarkDirty(c.tree.Root())
@@ -765,6 +784,13 @@ func (c *Controller) Layout(tree *core.Tree, _ widget.Widget, w, h float32) {
 		}
 	}
 drained:
+	// A dead listener produces no notification, so the only reliable place to
+	// notice it is this per-frame hook.
+	if c.syncProxyState() {
+		c.updateState()
+		c.updateStatus()
+		changed = true
+	}
 	if changed {
 		c.refresh()
 		tree.MarkDirty(tree.Root())
@@ -1128,7 +1154,47 @@ func (c *Controller) updateTabs() {
 	}
 }
 
+// syncServeError mirrors the proxy's last unexpected Serve() failure into GUI
+// state. It is called from Layout() every frame because a dead listener emits
+// no store notification; without it the status line would keep claiming
+// 监听中. Returns true when the state changed and needs a repaint.
+func (c *Controller) syncServeError() bool {
+	read := c.serveErrorFn
+	if read == nil {
+		read = c.proxy.ServeError
+	}
+	text := ""
+	if err := read(); err != nil {
+		text = err.Error()
+	}
+	if text == c.serveErrText {
+		return false
+	}
+	c.serveErrText = text
+	return true
+}
+
+// syncProxyState reconciles everything the toolbar label depends on. A proxy
+// can also be started/stopped outside the toggle button (tests, CLI wiring),
+// so Running() is tracked alongside the serve error.
+func (c *Controller) syncProxyState() bool {
+	changed := c.syncServeError()
+	if running := c.proxy.Running(); running != c.lastRunning {
+		c.lastRunning = running
+		changed = true
+	}
+	return changed
+}
+
 func (c *Controller) updateState() {
+	if c.serveErrText != "" {
+		c.toggleBtn.SetContent("重新启动")
+		// Fixed short copy: the full error is printed to the log, and a bound
+		// address plus an error string would be clipped on a 2x DPI toolbar.
+		c.stateText.SetText("▲ 代理已断开 · 点「重新启动」")
+		c.stateText.SetColor(redClr)
+		return
+	}
 	if c.proxy.Running() {
 		c.toggleBtn.SetContent("暂停抓包")
 		c.stateText.SetText("● 运行中 · " + c.proxy.ListenAddr())
@@ -1369,10 +1435,14 @@ func (c *Controller) updateStatus() {
 		// reminder that something happened.
 		tail = "  ·  " + shorten(c.message, 16)
 	}
+	label := runLabel(c.proxy.Running())
+	if c.serveErrText != "" {
+		label = "已断开"
+	}
 	c.statusText.SetText(fmt.Sprintf(
 		"会话 %d  ·  显示 %d  ·  选中 %s%s  ·  流量 %s  ·  平均 %s  ·  代理 %s  ·  %s  ·  %s%s",
 		len(c.records), len(c.visible), sel, extra, humanBytes(total), avg,
-		c.proxy.ListenAddr(), runLabel(c.proxy.Running()), mode, tail))
+		c.proxy.ListenAddr(), label, mode, tail))
 }
 
 func humanBytes(n int) string {

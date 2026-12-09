@@ -155,7 +155,13 @@ func main() {
 			proxy.ListenAddr(), sysCfg.PACURL)
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, os.Interrupt)
-		<-ch
+		// A listener can die without any input. Poll the recorded Serve()
+		// failure so a headless deployment exits loudly instead of silently
+		// keeping a dead port with no traffic.
+		if err := waitHeadless(ch, proxy.ServeError, 500*time.Millisecond); err != nil {
+			fmt.Fprintf(os.Stderr, "代理监听异常退出：%v\n", err)
+			os.Exit(1)
+		}
 		fmt.Println("\n正在停止代理…")
 		return
 	}
@@ -210,6 +216,27 @@ func printSystemProxyGuide(addr string) error {
 	}
 	fmt.Print(capture.SystemProxyGuide(cfg))
 	return nil
+}
+
+// waitHeadless blocks until the operator interrupts the process or the proxy
+// reports an unexpected Serve() exit. Returning an error lets main print the
+// cause and exit non-zero, which matters for supervised deployments: a dead
+// listener emits no signal and no traffic, so without polling the process
+// would appear healthy forever. The dependencies are injected so the exit
+// paths can be tested without starting a GUI or a real listener.
+func waitHeadless(interrupt <-chan os.Signal, readServeError func() error, interval time.Duration) error {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-interrupt:
+			return nil
+		case <-tick.C:
+			if err := readServeError(); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 func parseBackend(name string) (ui.BackendType, error) {
