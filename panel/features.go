@@ -39,6 +39,7 @@ type extras struct {
 	rulesTable      *widget.Table
 	rulesInfo       *widget.Text
 	ruleToggle      *widget.Button
+	ruleDelete      *widget.Button
 	ruleIDs         []string
 	ruleSelected    string
 	pausedTable     *widget.Table
@@ -178,6 +179,22 @@ func (c *Controller) initExtras(parent appendable) {
 		c.postMessage("规则状态已更新")
 		c.refreshExtras()
 	})
+	e.ruleDelete = widget.NewButton(tree, "删除规则", cfg)
+	e.ruleDelete.OnClick(func() {
+		if e.ruleSelected == "" {
+			c.postMessage("请先点选一条规则")
+			return
+		}
+		if ok, err := c.proxy.Rules.Remove(e.ruleSelected); err != nil || !ok {
+			c.postMessage("删除规则失败")
+			return
+		}
+		e.ruleSelected = ""
+		c.postMessage("规则已删除")
+		c.refreshExtras()
+		c.updateStatus()
+		c.tree.MarkDirty(c.tree.Root())
+	})
 
 	e.pausedTable = widget.NewTable(tree, []widget.TableColumn{
 		{ColKey: "id", Title: "#", Width: 60},
@@ -212,7 +229,7 @@ func (c *Controller) initExtras(parent appendable) {
 	e.all = []widget.Widget{
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
-		e.rulesTable, e.rulesInfo, e.ruleToggle,
+		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop,
 	}
 	for _, w := range e.all {
@@ -649,7 +666,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		}
 	}
 	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
-		e.rulesTable, e.rulesInfo, e.ruleToggle,
+		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop)
 	switch c.view {
 	case "diff":
@@ -664,6 +681,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.rulesInfo, dx, detailY, dw, 22)
 		c.set(e.rulesTable, dx, detailY+28, dw, detailH-72)
 		c.set(e.ruleToggle, dx, detailY+detailH-38, 128, 30)
+		c.set(e.ruleDelete, dx+136, detailY+detailH-38, 96, 30)
 	case "paused":
 		tableH := detailH * 0.38
 		if tableH < 90 {
