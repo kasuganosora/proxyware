@@ -1,12 +1,11 @@
 package panel
 
 import (
+	"fmt"
 	"image"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,16 +25,11 @@ import (
 	"github.com/kasuganosora/ui/widget"
 )
 
-func TestMain(m *testing.M) {
-	// AppKit's event pump must stay on the main thread. With one P the test
-	// goroutine shares the main OS thread with this one; LockOSThread here
-	// would instead reserve that thread and force the test onto a new one,
-	// where NSApplication's init msgSend hangs.
-	runtime.GOMAXPROCS(1)
-	os.Exit(m.Run())
-}
+// TestMain lives in mainthread_test.go: it owns the main OS thread and serves
+// AppKit jobs submitted through onMainThread.
 
 type testEnv struct {
+	t            *testing.T
 	plat         platform.Platform
 	win          platform.Window
 	backend      render.Backend
@@ -49,9 +43,24 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T, width, height int) *testEnv {
 	t.Helper()
+	var env *testEnv
+	err := onMainThread(func() error {
+		e, err := createTestEnv(width, height)
+		env = e
+		return err
+	})
+	if err != nil {
+		t.Fatalf("create visual test environment: %v", err)
+	}
+	env.t = t
+	return env
+}
+
+// createTestEnv only runs on the main OS thread (see mainthread_test.go).
+func createTestEnv(width, height int) (*testEnv, error) {
 	plat := ui.NewPlatform()
 	if err := plat.Init(); err != nil {
-		t.Fatalf("platform init: %v", err)
+		return nil, fmt.Errorf("platform init: %w", err)
 	}
 	win, err := plat.CreateWindow(platform.WindowOptions{
 		Title: "Proxyware visual test", Width: width, Height: height,
@@ -59,13 +68,13 @@ func newTestEnv(t *testing.T, width, height int) *testEnv {
 	})
 	if err != nil {
 		plat.Terminate()
-		t.Fatalf("create window: %v", err)
+		return nil, fmt.Errorf("create window: %w", err)
 	}
 	backend, err := ui.CreateBackend(ui.BackendMetal, win)
 	if err != nil {
 		win.Destroy()
 		plat.Terminate()
-		t.Fatalf("backend init: %v", err)
+		return nil, fmt.Errorf("backend init: %w", err)
 	}
 	fw, fh := win.FramebufferSize()
 	backend.Resize(fw, fh)
@@ -86,10 +95,17 @@ func newTestEnv(t *testing.T, width, height int) *testEnv {
 	}
 	fe.SetDPIScale(dpi)
 	glyphAtlas := atlas.New(atlas.Options{Width: 1024, Height: 1024, Backend: backend})
-	_ = glyphAtlas.EnsureTexture()
+	if err := glyphAtlas.EnsureTexture(); err != nil {
+		backend.Destroy()
+		win.Destroy()
+		plat.Terminate()
+		return nil, fmt.Errorf("atlas texture: %w", err)
+	}
+	// KeepAlive pumps AppKit events during glyph rasterization. Tests can
+	// rasterize from their own goroutine, so leave it nil here; renderFrames
+	// polls events explicitly on the main thread.
 	tr := textrender.New(textrender.Options{
-		Manager: mgr, Atlas: glyphAtlas, DPIScale: dpi,
-		KeepAlive: plat.ProcessMessages, Backend: backend,
+		Manager: mgr, Atlas: glyphAtlas, DPIScale: dpi, Backend: backend,
 	})
 
 	cfg := widget.DefaultConfig()
@@ -98,27 +114,49 @@ func newTestEnv(t *testing.T, width, height int) *testEnv {
 		plat: plat, win: win, backend: backend, tree: core.NewTree(), cfg: cfg,
 		buf: render.NewCommandBuffer(), textRenderer: tr,
 		width: width, height: height,
-	}
+	}, nil
 }
 
 func (e *testEnv) close() {
-	e.textRenderer.Destroy()
-	e.backend.Destroy()
-	e.win.Destroy()
-	e.plat.Terminate()
+	if err := onMainThread(func() error {
+		e.textRenderer.Destroy()
+		e.backend.Destroy()
+		e.win.Destroy()
+		e.plat.Terminate()
+		return nil
+	}); err != nil && e.t != nil {
+		e.t.Errorf("destroy visual test environment: %v", err)
+	}
 }
 
 func (e *testEnv) renderFrames(root widget.Widget, n int) {
-	for i := 0; i < n; i++ {
-		e.plat.PollEvents()
-		e.backend.BeginFrame()
-		e.textRenderer.BeginFrame()
-		e.buf.Reset()
-		root.Draw(e.buf)
-		_ = e.textRenderer.Upload()
-		e.backend.Submit(e.buf)
-		e.backend.EndFrame()
+	if err := onMainThread(func() error {
+		for i := 0; i < n; i++ {
+			e.plat.PollEvents()
+			e.backend.BeginFrame()
+			e.textRenderer.BeginFrame()
+			e.buf.Reset()
+			root.Draw(e.buf)
+			_ = e.textRenderer.Upload()
+			e.backend.Submit(e.buf)
+			e.backend.EndFrame()
+		}
+		return nil
+	}); err != nil && e.t != nil {
+		e.t.Fatalf("render frames: %v", err)
 	}
+}
+
+// screenshot reads the framebuffer on the main OS thread. The returned image
+// is a detached copy, so tests can inspect it from their own goroutine.
+func (e *testEnv) screenshot() (*image.RGBA, error) {
+	var img *image.RGBA
+	err := onMainThread(func() error {
+		var err error
+		img, err = imagecapture.Screenshot(e.backend)
+		return err
+	})
+	return img, err
 }
 
 func newController(t *testing.T, tree *core.Tree, cfg *widget.Config,
@@ -336,7 +374,7 @@ func TestWindowRealFrame(t *testing.T) {
 	c.updateStatus()
 
 	env.renderFrames(root, 3)
-	img, err := imagecapture.Screenshot(env.backend)
+	img, err := env.screenshot()
 	if err != nil {
 		t.Fatalf("screenshot: %v", err)
 	}
@@ -378,7 +416,7 @@ func TestWindowHexFrame(t *testing.T) {
 	}
 
 	env.renderFrames(root, 3)
-	img, err := imagecapture.Screenshot(env.backend)
+	img, err := env.screenshot()
 	if err != nil {
 		t.Fatalf("screenshot: %v", err)
 	}

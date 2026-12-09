@@ -45,7 +45,7 @@ func TestWindowServeFailureFrame(t *testing.T) {
 	}
 
 	env.renderFrames(root, 3)
-	img, err := imagecapture.Screenshot(env.backend)
+	img, err := env.screenshot()
 	if err != nil {
 		t.Fatalf("screenshot: %v", err)
 	}

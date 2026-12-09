@@ -326,7 +326,7 @@ func renderViewFrame(t *testing.T, view, query, path string, showMenu bool) {
 	}
 	env.renderFrames(root, 3)
 
-	img, err := imagecapture.Screenshot(env.backend)
+	img, err := env.screenshot()
 	if err != nil {
 		t.Fatalf("screenshot: %v", err)
 	}
