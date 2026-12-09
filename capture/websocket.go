@@ -2,11 +2,13 @@ package capture
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -334,14 +336,24 @@ func (p *prefixCapture) Write(b []byte) (int, error) {
 func (p *Proxy) writeWSRuleResponse(w http.ResponseWriter, id int, start time.Time,
 	resp *http.Response, hits []string) {
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	copyHeaders(w.Header(), resp.Header)
+	// Keep the same contract as the other three write-back paths: the client
+	// sees the full body, the session keeps only a capped preview, and the
+	// declared Content-Length survives copyHeaders.
+	raw, trunc := readPreview(resp.Body, MaxBodyBytes)
+	capture := previewBytes(raw, trunc, MaxBodyBytes)
+	h := resp.Header.Clone()
+	if resp.ContentLength >= 0 && h.Get("Content-Length") == "" {
+		h.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+	}
+	copyHeaders(w.Header(), h)
 	w.WriteHeader(resp.StatusCode)
-	_, _ = w.Write(body)
-	p.completeWSShortCircuit(id, start, resp.StatusCode, string(body), hits, "")
+	forwarded, _ := io.Copy(w, io.MultiReader(bytes.NewReader(raw), resp.Body))
+	p.completeWSShortCircuit(id, start, resp.StatusCode, string(capture), hits, "")
 	p.Store.Complete(id, func(x *Record) {
-		x.RespHeaders = flattenHeaders(resp.Header)
-		x.RespRaw = append([]byte(nil), body...)
+		x.RespHeaders = flattenHeaders(h)
+		x.RespRaw = append([]byte(nil), capture...)
+		x.RespTrunc = trunc
+		x.RespSize = int(forwarded)
 	})
 }
 
