@@ -46,6 +46,13 @@ func ParseHAR(path string) ([]*Record, error) {
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 条响应体无效: %w", i+1, err)
 		}
+		// HAR files come from other tools and can carry multi-megabyte bodies.
+		// Keep the same capped preview as captured sessions while preserving
+		// the full size reported by the HAR entry.
+		reqTrunc := len(reqRaw) > MaxBodyBytes
+		respTrunc := len(respRaw) > MaxBodyBytes
+		reqPreview := previewBytes(reqRaw, reqTrunc, MaxBodyBytes)
+		respPreview := previewBytes(respRaw, respTrunc, MaxBodyBytes)
 		status := strconv.Itoa(e.Response.Status)
 		if e.Response.Status == 0 {
 			status = "000"
@@ -75,10 +82,12 @@ func ParseHAR(path string) ([]*Record, error) {
 			Duration:    time.Duration(e.Time * float64(time.Millisecond)),
 			ReqHeaders:  fromHARHeaders(e.Request.Headers),
 			RespHeaders: fromHARHeaders(e.Response.Headers),
-			ReqRaw:      reqRaw,
-			RespRaw:     respRaw,
-			ReqBody:     sanitizeBody(reqRaw),
-			RespBody:    sanitizeBody(respRaw),
+			ReqRaw:      append([]byte(nil), reqPreview...),
+			RespRaw:     append([]byte(nil), respPreview...),
+			ReqBody:     sanitizeBody(reqPreview),
+			RespBody:    sanitizeBody(respPreview),
+			ReqTrunc:    reqTrunc,
+			RespTrunc:   respTrunc,
 			ReqSize:     e.Request.BodySize,
 			RespSize:    e.Response.BodySize,
 			Source:      "har-import",

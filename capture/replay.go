@@ -144,6 +144,11 @@ func (p *Proxy) ReplayCustom(spec ReplaySpec) (int, error) {
 
 	u, _ := url.Parse(target)
 	start := time.Now()
+	// The wire gets the full body; the session keeps the same capped preview
+	// as a captured request. Storing all bytes while setting ReqTrunc=true
+	// would make the hex inspector and exports disagree with the size label.
+	reqTrunc := len(body) > MaxBodyBytes
+	capturedReq := previewBytes(body, reqTrunc, MaxBodyBytes)
 	rec := &Record{
 		StartedAt:  start,
 		Method:     method,
@@ -153,9 +158,9 @@ func (p *Proxy) ReplayCustom(spec ReplaySpec) (int, error) {
 		Scheme:     u.Scheme,
 		Status:     "...",
 		ReqHeaders: flattenHeaders(req.Header),
-		ReqBody:    sanitizeBody(body),
-		ReqRaw:     append([]byte(nil), body...),
-		ReqTrunc:   len(body) > MaxBodyBytes,
+		ReqBody:    sanitizeBody(capturedReq),
+		ReqRaw:     append([]byte(nil), capturedReq...),
+		ReqTrunc:   reqTrunc,
 		ReqSize:    len(body),
 		Source:     "replay",
 		ReplayOf:   spec.FromID,
