@@ -112,6 +112,33 @@ func (m RuleMatch) matches(req *http.Request) bool {
 	return true
 }
 
+// matchesTunnel adapts RuleMatch to an opaque CONNECT request. Go's HTTP
+// server parses "CONNECT example.com:443 HTTP/1.1" into a URL with only Host
+// set: RequestURI() is "/" and there is no path at all. Matching Path against
+// that value would make every path rule a no-op on tunnels, so Path patterns
+// are matched against the authority instead. This is what lets a rule created
+// from a tunnel session ("屏蔽此路径", whose Path is the authority) fire.
+func (m RuleMatch) matchesTunnel(req *http.Request) bool {
+	if m.Host != "" && !strings.Contains(strings.ToLower(req.Host), strings.ToLower(m.Host)) {
+		return false
+	}
+	if m.Method != "" && !strings.EqualFold(m.Method, req.Method) {
+		return false
+	}
+	if m.Path != "" {
+		authority := strings.ToLower(req.Host)
+		w := strings.ToLower(m.Path)
+		if strings.HasSuffix(w, "*") {
+			if !strings.HasPrefix(authority, strings.TrimSuffix(w, "*")) {
+				return false
+			}
+		} else if !strings.Contains(authority, w) {
+			return false
+		}
+	}
+	return true
+}
+
 // RuleSet is the ordered, persisted rule list. Apply runs on proxy goroutines
 // while the GUI edits the list, so every accessor takes the lock and returns
 // detached copies.
@@ -334,6 +361,45 @@ func (s *RuleSet) Apply(req *http.Request) (*http.Response, []string) {
 		}
 	}
 	return nil, hits
+}
+
+// TunnelRuleDecision is the outcome of applying rules to an opaque CONNECT
+// tunnel. Only actions with a real tunnel meaning take effect: Block / Map
+// Local short-circuit the handshake, Map Remote changes the dial target.
+// Rewrite rules have no headers, path or body to act on here, so they are
+// reported as Ignored rather than recorded as a hit that did nothing.
+type TunnelRuleDecision struct {
+	Resp    *http.Response
+	Target  string
+	Hits    []string
+	Ignored []string
+}
+
+// ApplyTunnel runs enabled rules in list order against a CONNECT request.
+// Unlike Apply it never mutates req: the CONNECT handshake headers are not
+// forwarded to the origin, so rewriting them would be a silent no-op.
+func (s *RuleSet) ApplyTunnel(req *http.Request) TunnelRuleDecision {
+	var d TunnelRuleDecision
+	if s == nil {
+		return d
+	}
+	for _, r := range s.List() {
+		if !r.Enabled || !r.Match.matchesTunnel(req) {
+			continue
+		}
+		switch r.Kind {
+		case RuleBlock, RuleMapLocal:
+			d.Hits = append(d.Hits, r.Name)
+			d.Resp = syntheticResponse(r)
+			return d
+		case RuleMapRemote:
+			d.Hits = append(d.Hits, r.Name)
+			d.Target = r.TargetHost
+		case RuleRewrite:
+			d.Ignored = append(d.Ignored, r.Name)
+		}
+	}
+	return d
 }
 
 func syntheticResponse(r Rule) *http.Response {

@@ -476,18 +476,25 @@ func (c *Controller) menuRecordURL() string {
 }
 
 // blockMenuRecordPath turns the right-clicked session into a persisted Block
-// rule. CONNECT tunnels are excluded: they bypass the rule pipeline entirely,
-// so a path/host rule for them would look active but never fire.
+// rule. Plain HTTP sessions use their request path; CONNECT tunnels use the
+// authority (their Path) plus a Method pin so the rule only fires on tunnels.
 func (c *Controller) blockMenuRecordPath() {
 	r := c.menuRecord()
-	if r == nil || r.Tunnel || r.Path == "" || r.Path == r.Host {
+	if r == nil || r.Path == "" {
 		c.postMessage("该会话无法生成屏蔽规则")
 		return
+	}
+	// A CONNECT session has no request path; its Path holds the authority.
+	// RuleMatch.matchesTunnel matches Path against the authority, and the
+	// Method pin keeps the rule from ever firing on an ordinary HTTP request.
+	match := capture.RuleMatch{Path: r.Path}
+	if r.Tunnel {
+		match.Method = "CONNECT"
 	}
 	name := "屏蔽 " + shorten(r.Path, 16)
 	if _, err := c.proxy.Rules.Upsert(capture.Rule{
 		Name: name, Enabled: true, Kind: capture.RuleBlock,
-		Match: capture.RuleMatch{Path: r.Path}, Status: 403,
+		Match: match, Status: 403,
 		Body: "blocked by Proxyware",
 	}); err != nil {
 		c.postMessage("添加屏蔽规则失败")

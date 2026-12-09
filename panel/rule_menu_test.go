@@ -1,12 +1,17 @@
 package panel
 
 import (
+	"bufio"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	localcapture "proxyware/capture"
 )
@@ -98,10 +103,18 @@ func TestBlockRuleFromSelectedSession(t *testing.T) {
 	}
 }
 
-// CONNECT sessions bypass the rule pipeline; creating a rule for them would
-// be a no-op that looks active in the UI.
-func TestBlockRuleRejectsTunnelSession(t *testing.T) {
+// A CONNECT session has no request path: its Path holds the authority. The
+// generated block rule must therefore stop the very next CONNECT handshake,
+// not just sit in the rules table looking active.
+func TestBlockRuleFromTunnelSessionBlocksConnect(t *testing.T) {
 	c := newKernelController(t)
+	if err := c.proxy.Rules.SetPath(t.TempDir() + "/rules.json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.proxy.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.proxy.Stop()
 	c.store.Add(&localcapture.Record{
 		Method: "CONNECT", Host: "api.example.com:443", Path: "api.example.com:443",
 		Status: "TUNNEL", Tunnel: true,
@@ -109,11 +122,82 @@ func TestBlockRuleRejectsTunnelSession(t *testing.T) {
 	c.refresh()
 	c.ex.menuRecord = c.records[0].ID
 	drainMessages(c)
+
 	clickMenuItem(t, c, "屏蔽此路径")
-	if got := c.proxy.Rules.List(); len(got) != 0 {
-		t.Errorf("created a useless rule for a tunnel: %+v", got)
+
+	rules := c.proxy.Rules.List()
+	if len(rules) != 1 {
+		t.Fatalf("rules = %+v, want 1 block rule", rules)
 	}
-	if msg := lastMessage(c); msg != "该会话无法生成屏蔽规则" {
+	r := rules[0]
+	if r.Kind != localcapture.RuleBlock || !r.Enabled || r.Status != 403 ||
+		r.Match.Path != "api.example.com:443" || r.Match.Method != "CONNECT" {
+		t.Errorf("unexpected rule: %+v", r)
+	}
+	if msg := lastMessage(c); !strings.Contains(msg, "已添加") {
 		t.Errorf("message = %q", msg)
 	}
+	reloaded := localcapture.NewRuleSet()
+	if err := reloaded.SetPath(c.proxy.Rules.Path()); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.List(); len(got) != 1 || got[0].Match.Path != "api.example.com:443" {
+		t.Errorf("persisted rule = %+v", got)
+	}
+
+	status, body := connectThroughPanel(t, c, "api.example.com:443")
+	if status != 403 || body != "blocked by Proxyware" {
+		t.Errorf("blocked CONNECT returned %d %q", status, body)
+	}
+	if got := c.statusText.Text(); !strings.Contains(got, "规则 1") {
+		t.Errorf("status line not refreshed: %q", got)
+	}
+}
+
+// connectThroughPanel reads the raw CONNECT status line and body, because
+// http.ReadResponse treats a response to CONNECT as bodyless.
+func connectThroughPanel(t *testing.T, c *Controller, authority string) (int, string) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", c.proxy.ListenAddr(), 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", authority, authority); err != nil {
+		t.Fatal(err)
+	}
+	rd := bufio.NewReader(conn)
+	line, err := rd.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		t.Fatalf("bad status line %q", line)
+	}
+	status, err := strconv.Atoi(fields[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	length := 0
+	for {
+		h, err := rd.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h == "\r\n" || h == "\n" {
+			break
+		}
+		if strings.HasPrefix(strings.ToLower(h), "content-length:") {
+			length, _ = strconv.Atoi(strings.TrimSpace(h[len("content-length:"):]))
+		}
+	}
+	body := make([]byte, length)
+	if length > 0 {
+		if _, err := io.ReadFull(rd, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return status, string(body)
 }

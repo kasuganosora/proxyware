@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"bytes"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -23,7 +24,8 @@ var hopByHop = []string{
 // breakpoints and capture behave identically on those protocols. WebSocket
 // handshakes share the same request-side rules and breakpoints, then switch to
 // a dedicated bidirectional frame relay. CONNECT sessions that are not
-// intercepted stay opaque tunnels.
+// intercepted stay opaque tunnels, but their handshake still runs the tunnel
+// subset of the rules (Block / Map Local / Map Remote) in rules.go.
 type Proxy struct {
 	Addr  string
 	Store *Store
@@ -260,6 +262,7 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (p *Proxy) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
+	decision := p.Rules.ApplyTunnel(r)
 	rec := &Record{
 		StartedAt:  start,
 		Method:     "CONNECT",
@@ -271,10 +274,20 @@ func (p *Proxy) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		ReqHeaders: flattenHeaders(r.Header),
 		Tunnel:     true,
 		Source:     "proxy",
+		RuleHits:   append([]string(nil), decision.Hits...),
 	}
 	id := p.Store.Add(rec)
 
-	target, err := net.DialTimeout("tcp", r.Host, 8*time.Second)
+	if decision.Resp != nil {
+		p.writeTunnelRuleResponse(id, start, decision.Resp, w)
+		return
+	}
+	dialTarget := r.Host
+	if decision.Target != "" {
+		dialTarget = decision.Target
+	}
+
+	target, err := net.DialTimeout("tcp", dialTarget, 8*time.Second)
 	if err != nil {
 		p.failTunnel(id, start, err, w)
 		return
@@ -302,9 +315,16 @@ func (p *Proxy) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tunnelReason := "HTTPS tunnel established"
+	if decision.Target != "" {
+		tunnelReason = "HTTPS tunnel mapped to " + decision.Target
+	}
+	if len(decision.Ignored) > 0 {
+		tunnelReason += fmt.Sprintf(" · 忽略 %d 条改写规则", len(decision.Ignored))
+	}
 	p.Store.Complete(id, func(x *Record) {
 		x.Status = "TUNNEL"
-		x.Reason = "HTTPS tunnel established"
+		x.Reason = tunnelReason
 		x.Duration = time.Since(start)
 	})
 
@@ -353,6 +373,31 @@ func (r *tunnelReporter) Write(b []byte) (int, error) {
 		})
 	}
 	return n, err
+}
+
+// writeTunnelRuleResponse answers CONNECT with a rule's synthetic response
+// before any TCP connection is opened. The client sees an ordinary HTTP status
+// instead of a TLS handshake, so the session is recorded as a normal response
+// (Tunnel=false): StatusLabel would otherwise force it back to "TUNNEL" and
+// hide the 403. The full body goes to the client; only the preview is stored.
+func (p *Proxy) writeTunnelRuleResponse(id int, start time.Time, resp *http.Response, w http.ResponseWriter) {
+	defer resp.Body.Close()
+	prefix, truncated := readPreview(resp.Body, MaxBodyBytes)
+	copyHeaders(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	forwarded, _ := io.Copy(w, io.MultiReader(bytes.NewReader(prefix), resp.Body))
+	p.Store.Complete(id, func(x *Record) {
+		x.Status = fmt.Sprintf("%d", resp.StatusCode)
+		x.Reason = http.StatusText(resp.StatusCode)
+		x.Duration = time.Since(start)
+		x.Tunnel = false
+		x.Proto = "HTTP/1.1"
+		x.RespHeaders = flattenHeaders(resp.Header)
+		x.RespBody = string(previewBytes(prefix, truncated, MaxBodyBytes))
+		x.RespRaw = append([]byte(nil), previewBytes(prefix, truncated, MaxBodyBytes)...)
+		x.RespTrunc = truncated
+		x.RespSize = int(forwarded)
+	})
 }
 
 func (p *Proxy) failTunnel(id int, start time.Time, err error, w http.ResponseWriter) {
