@@ -40,6 +40,12 @@ type extras struct {
 	rulesInfo       *widget.Text
 	ruleToggle      *widget.Button
 	ruleDelete      *widget.Button
+	ruleEdit        *widget.Button
+	ruleNew         *widget.Button
+	ruleEditor      *widget.TextArea
+	ruleEditorInfo  *widget.Text
+	ruleSave        *widget.Button
+	ruleCancel      *widget.Button
 	ruleIDs         []string
 	ruleSelected    string
 	pausedTable     *widget.Table
@@ -195,6 +201,25 @@ func (c *Controller) initExtras(parent appendable) {
 		c.updateStatus()
 		c.tree.MarkDirty(c.tree.Root())
 	})
+	e.ruleEdit = widget.NewButton(tree, "编辑规则", cfg)
+	e.ruleEdit.OnClick(func() {
+		if e.ruleSelected == "" {
+			c.postMessage("请先点选一条规则")
+			return
+		}
+		c.openRuleEditor(e.ruleSelected)
+	})
+	e.ruleNew = widget.NewButton(tree, "新建规则", cfg)
+	e.ruleNew.OnClick(func() { c.openRuleEditor("") })
+	e.ruleEditorInfo = widget.NewText(tree, "", cfg)
+	e.ruleEditorInfo.SetFontSize(12)
+	e.ruleEditorInfo.SetColor(textMuted)
+	e.ruleEditor = widget.NewTextArea(tree, cfg)
+	e.ruleEditor.SetPlaceholder(ruleEditorTemplate)
+	e.ruleSave = widget.NewButton(tree, "保存", cfg)
+	e.ruleSave.OnClick(func() { c.saveRuleEditor() })
+	e.ruleCancel = widget.NewButton(tree, "取消", cfg)
+	e.ruleCancel.OnClick(func() { c.cancelRuleEditor() })
 
 	e.pausedTable = widget.NewTable(tree, []widget.TableColumn{
 		{ColKey: "id", Title: "#", Width: 60},
@@ -230,6 +255,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
+		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop,
 	}
 	for _, w := range e.all {
@@ -699,6 +725,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	}
 	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
+		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop)
 	switch c.view {
 	case "diff":
@@ -710,10 +737,19 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.hostInfo, dx, detailY, dw, 22)
 		c.set(e.hostTree, dx, detailY+28, dw, detailH-28)
 	case "rules":
-		c.set(e.rulesInfo, dx, detailY, dw, 22)
-		c.set(e.rulesTable, dx, detailY+28, dw, detailH-72)
-		c.set(e.ruleToggle, dx, detailY+detailH-38, 128, 30)
-		c.set(e.ruleDelete, dx+136, detailY+detailH-38, 96, 30)
+		if c.ruleEditorOpen {
+			c.set(e.ruleEditorInfo, dx, detailY, dw, 22)
+			c.set(e.ruleEditor, dx, detailY+28, dw, detailH-72)
+			c.set(e.ruleSave, dx, detailY+detailH-38, 96, 30)
+			c.set(e.ruleCancel, dx+104, detailY+detailH-38, 96, 30)
+		} else {
+			c.set(e.rulesInfo, dx, detailY, dw, 22)
+			c.set(e.rulesTable, dx, detailY+28, dw, detailH-72)
+			c.set(e.ruleToggle, dx, detailY+detailH-38, 128, 30)
+			c.set(e.ruleDelete, dx+136, detailY+detailH-38, 96, 30)
+			c.set(e.ruleEdit, dx+240, detailY+detailH-38, 96, 30)
+			c.set(e.ruleNew, dx+344, detailY+detailH-38, 96, 30)
+		}
 	case "paused":
 		tableH := detailH * 0.38
 		if tableH < 90 {

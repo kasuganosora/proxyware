@@ -129,6 +129,11 @@ type Controller struct {
 	// splitter, diff/stats/host views).
 	ex *extras
 
+	// The rule editor reuses the rules view rectangle. ruleEditingID is empty
+	// when creating a new rule; otherwise it is the ID being edited.
+	ruleEditorOpen bool
+	ruleEditingID  string
+
 	// htmlWarnings are the non-fatal HTML parse findings from frameHTML.
 	// They live on the controller so the status line keeps reporting them
 	// after the frame that built the tree, not only during that one frame.
@@ -436,6 +441,10 @@ func (c *Controller) setView(v string) {
 	}
 	c.view = v
 	c.loadedKey = ""
+	// The rule editor is a mode of the rules view, not a view of its own.
+	if v != "rules" {
+		c.cancelRuleEditor()
+	}
 	c.updateTabs()
 	c.updateDetail()
 	c.refreshExtras()
