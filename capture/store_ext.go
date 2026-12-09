@@ -21,20 +21,21 @@ func (s *Store) deleteWhere(match func(*Record) bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]*Record, 0, len(s.records))
-	removed := 0
+	var discarded []*Record
 	for _, r := range s.records {
 		if match(r) {
-			removed++
+			discarded = append(discarded, r)
 			continue
 		}
 		out = append(out, r)
 	}
-	if removed == 0 {
+	if len(discarded) == 0 {
 		return 0
 	}
+	s.discardRecordsLocked(discarded)
 	s.records = out
 	s.signal()
-	return removed
+	return len(discarded)
 }
 
 // Annotate sets the operator's note and tags on one session.

@@ -18,6 +18,9 @@ func (p *Proxy) SetSpoolDir(dir string) error {
 	p.spoolMu.Lock()
 	p.spoolDir = dir
 	p.spoolMu.Unlock()
+	if p.Store != nil {
+		p.Store.SetSpoolDir(dir)
+	}
 	return nil
 }
 

@@ -1,6 +1,9 @@
 package capture
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +28,11 @@ type Store struct {
 	// consistent point in the store's history.
 	maxSessions int
 	autoSave    string
+	// spoolDir is the directory this proxy writes full bodies into. Evicting a
+	// session must also remove its spool file; imported sessions may carry a
+	// BodyPath pointing anywhere, so only files inside this exact directory
+	// with our own temp-file pattern are ever deleted.
+	spoolDir string
 
 	// saveMu protects the debounce timer, which is scheduled from signal()
 	// while s.mu is held and fires on its own goroutine. saveWrites is public
@@ -117,7 +125,9 @@ func (s *Store) SetMaxSessions(n int) {
 	}
 	s.maxSessions = n
 	if n > 0 && len(s.records) > n {
-		s.records = append([]*Record(nil), s.records[len(s.records)-n:]...)
+		cut := len(s.records) - n
+		s.discardRecordsLocked(s.records[:cut])
+		s.records = append([]*Record(nil), s.records[cut:]...)
 	}
 	s.signal()
 	s.mu.Unlock()
@@ -193,9 +203,41 @@ func (s *Store) addBatch(records []*Record) int {
 	return len(records)
 }
 
+// SetSpoolDir records the proxy's body-spool directory for cleanup. It is
+// called from Proxy.SetSpoolDir so the store never guesses a path.
+func (s *Store) SetSpoolDir(dir string) {
+	s.mu.Lock()
+	s.spoolDir = dir
+	s.mu.Unlock()
+}
+
+// removeSpooledBodyLocked deletes a session's full-body file. It must be
+// called with s.mu held, and only for records that are actually being evicted.
+func (s *Store) removeSpooledBodyLocked(r *Record) {
+	if r == nil || r.BodyPath == "" || s.spoolDir == "" {
+		return
+	}
+	if filepath.Clean(filepath.Dir(r.BodyPath)) != filepath.Clean(s.spoolDir) {
+		return
+	}
+	name := filepath.Base(r.BodyPath)
+	if !strings.HasPrefix(name, "proxyware-body-") || !strings.HasSuffix(name, ".bin") {
+		return
+	}
+	_ = os.Remove(r.BodyPath)
+}
+
+func (s *Store) discardRecordsLocked(removed []*Record) {
+	for _, r := range removed {
+		s.removeSpooledBodyLocked(r)
+	}
+}
+
 func (s *Store) trimLocked() {
 	if s.maxSessions > 0 && len(s.records) > s.maxSessions {
-		s.records = append([]*Record(nil), s.records[len(s.records)-s.maxSessions:]...)
+		cut := len(s.records) - s.maxSessions
+		s.discardRecordsLocked(s.records[:cut])
+		s.records = append([]*Record(nil), s.records[cut:]...)
 	}
 }
 
@@ -261,6 +303,7 @@ func (s *Store) Get(id int) (Record, bool) {
 func (s *Store) Clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.discardRecordsLocked(s.records)
 	s.records = nil
 	s.signal()
 }
