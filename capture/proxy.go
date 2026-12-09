@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -384,6 +385,13 @@ func (p *Proxy) writeTunnelRuleResponse(id int, start time.Time, resp *http.Resp
 	defer resp.Body.Close()
 	prefix, truncated := readPreview(resp.Body, MaxBodyBytes)
 	copyHeaders(w.Header(), resp.Header)
+	// syntheticResponse carries its length on ContentLength, not in Header.
+	// Without this, a body larger than net/http's buffer would be chunked, so
+	// a CONNECT client that reads by Content-Length would see an empty body
+	// while the record claims the full size was sent.
+	if resp.ContentLength >= 0 && w.Header().Get("Content-Length") == "" {
+		w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+	}
 	w.WriteHeader(resp.StatusCode)
 	forwarded, _ := io.Copy(w, io.MultiReader(bytes.NewReader(prefix), resp.Body))
 	p.Store.Complete(id, func(x *Record) {

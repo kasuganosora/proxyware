@@ -188,13 +188,20 @@ func (e *exchange) installLocalResponse(resp *http.Response) {
 	if resp == nil {
 		return
 	}
-	raw, trunc := readPreview(resp.Body, MaxBodyBytes)
-	_ = resp.Body.Close()
+	original := resp.Body
+	raw, trunc := readPreview(original, MaxBodyBytes)
 	capture := previewBytes(raw, trunc, MaxBodyBytes)
 	stripHopHeaders(resp.Header)
-	resp.Body = io.NopCloser(bytes.NewReader(raw))
-	if resp.ContentLength < 0 {
+	// Replay the whole preview (including its sentinel byte) and then the
+	// unread remainder. Replacing Body with just `raw` silently truncated
+	// rule bodies larger than MaxBodyBytes+1: a chunked reply ended cleanly,
+	// so the client saw a short body with no error at all.
+	resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), original))
+	if resp.ContentLength < 0 && !trunc {
 		resp.ContentLength = int64(len(raw))
+	}
+	if resp.ContentLength >= 0 && resp.Header.Get("Content-Length") == "" {
+		resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
 	resp.TransferEncoding = nil
 	e.localResponse = true

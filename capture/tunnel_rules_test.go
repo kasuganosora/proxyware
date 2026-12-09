@@ -55,6 +55,10 @@ func connectThrough(t *testing.T, p *Proxy, authority string) (int, string) {
 		if strings.HasPrefix(strings.ToLower(h), "content-length:") {
 			contentLength, _ = strconv.Atoi(strings.TrimSpace(h[len("content-length:"):]))
 		}
+		if strings.HasPrefix(strings.ToLower(h), "transfer-encoding:") &&
+			strings.Contains(strings.ToLower(h), "chunked") {
+			t.Fatalf("CONNECT response must carry Content-Length, got %q", strings.TrimSpace(h))
+		}
 	}
 	body := make([]byte, contentLength)
 	if contentLength > 0 {
@@ -247,5 +251,31 @@ func TestTunnelBlockRuleDoesNotFireOnPlainHTTP(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 || string(body) != "origin reached" {
 		t.Errorf("plain HTTP returned %d %q", resp.StatusCode, body)
+	}
+}
+
+// A rule body larger than net/http's write buffer must still reach the client
+// in full and with a usable Content-Length; the session keeps only a preview.
+func TestLargeTunnelRuleBodyIsForwardedInFull(t *testing.T) {
+	p, store := newLoopbackProxy(t)
+	body := strings.Repeat("Z", MaxBodyBytes*2+137)
+	if _, err := p.Rules.Upsert(Rule{
+		Name: "big tunnel block", Enabled: true, Kind: RuleBlock,
+		Match:  RuleMatch{Path: "big.example:443", Method: "CONNECT"},
+		Status: 403, Body: body,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, got := connectThrough(t, p, "big.example:443")
+	if status != 403 || got != body {
+		t.Errorf("client got %d and %d bytes, want 403 and the full %d-byte rule body",
+			status, len(got), len(body))
+	}
+	r := waitForTunnelRecord(t, store, 1)[0]
+	if r.RespSize != len(body) {
+		t.Errorf("recorded response size = %d, want %d", r.RespSize, len(body))
+	}
+	if !r.RespTrunc || len(r.RespBody) != MaxBodyBytes || len(r.RespRaw) != MaxBodyBytes {
+		t.Errorf("preview not capped: trunc=%v body=%d raw=%d", r.RespTrunc, len(r.RespBody), len(r.RespRaw))
 	}
 }
