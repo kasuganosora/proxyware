@@ -109,6 +109,7 @@ func (c *Controller) cancelEditor() {
 	c.ruleEditorOpen = false
 	c.ruleEditingID = ""
 	c.breakEditorOpen = false
+	c.kernelEditorMode = ""
 	if c.tree != nil {
 		c.tree.MarkDirty(c.tree.Root())
 	}

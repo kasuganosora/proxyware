@@ -187,6 +187,10 @@ func main() {
 	// persisted in the background.
 	ctl.SetSessionFile(*sessionFile)
 	ctl.SetAutoSaveEnabled(storeOpts.AutoSave)
+	// The GUI's runtime MITM toggle must generate/load the same CA the CLI
+	// -mitm path uses, or enabling decryption from the window would silently
+	// create a second certificate the client was never told to trust.
+	ctl.SetCADir(resolveCADir(*caDir))
 	app.SetOnLayout(ctl.Layout)
 
 	if !*noSelftest {
@@ -321,6 +325,13 @@ func defaultCADir() string {
 		return filepath.Join(dir, "proxyware", "ca")
 	}
 	return ".proxyware-ca"
+}
+
+func resolveCADir(flagValue string) string {
+	if strings.TrimSpace(flagValue) != "" {
+		return flagValue
+	}
+	return defaultCADir()
 }
 
 func splitList(s string) []string {

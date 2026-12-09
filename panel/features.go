@@ -30,12 +30,25 @@ type extras struct {
 	// Report actions live in the free lower half of the stats view. Adding
 	// them to the context menu instead would push the already-clamped popup
 	// past the status bar.
-	reportCSVBtn     *widget.Button
-	reportMDBtn      *widget.Button
-	importHARBtn     *widget.Button
+	reportCSVBtn      *widget.Button
+	reportMDBtn       *widget.Button
+	importHARBtn      *widget.Button
 	deleteFilteredBtn *widget.Button
-	hostTree     *widget.Tree
-	hostInfo    *widget.Text
+	// The remaining kernel surfaces live in the stats view's free lower half:
+	// replace-import, runtime MITM, MITM host scope and annotations.
+	restoreJSONBtn   *widget.Button
+	restoreHARBtn    *widget.Button
+	mitmBtn          *widget.Button
+	mitmHostsBtn     *widget.Button
+	annotateBtn      *widget.Button
+	kernelStateText  *widget.Text
+	kernelStateText2 *widget.Text
+	kernelEditor     *widget.TextArea
+	kernelEditorInfo *widget.Text
+	kernelSave       *widget.Button
+	kernelCancel     *widget.Button
+	hostTree         *widget.Tree
+	hostInfo         *widget.Text
 	// RangeInput draws only its track and thumbs; these labels show the
 	// current numeric window next to each slider.
 	durationLabel *widget.Text
@@ -147,6 +160,30 @@ func (c *Controller) initExtras(parent appendable) {
 	e.importHARBtn.OnClick(c.RunImportHAR)
 	e.deleteFilteredBtn = widget.NewButton(tree, "删除筛选", cfg)
 	e.deleteFilteredBtn.OnClick(c.deleteFiltered)
+	e.restoreJSONBtn = widget.NewButton(tree, "替换 JSON", cfg)
+	e.restoreJSONBtn.OnClick(c.RunRestoreJSON)
+	e.restoreHARBtn = widget.NewButton(tree, "替换 HAR", cfg)
+	e.restoreHARBtn.OnClick(c.RunRestoreHAR)
+	e.mitmBtn = widget.NewButton(tree, "开启解密", cfg)
+	e.mitmBtn.OnClick(c.toggleMITM)
+	e.mitmHostsBtn = widget.NewButton(tree, "解密范围", cfg)
+	e.mitmHostsBtn.OnClick(func() { c.openKernelEditor("mitm-hosts") })
+	e.annotateBtn = widget.NewButton(tree, "编辑备注", cfg)
+	e.annotateBtn.OnClick(func() { c.openKernelEditor("annotate") })
+	e.kernelStateText = widget.NewText(tree, "", cfg)
+	e.kernelStateText.SetFontSize(12)
+	e.kernelStateText.SetColor(textMuted)
+	e.kernelStateText2 = widget.NewText(tree, "", cfg)
+	e.kernelStateText2.SetFontSize(12)
+	e.kernelStateText2.SetColor(textMuted)
+	e.kernelEditorInfo = widget.NewText(tree, "", cfg)
+	e.kernelEditorInfo.SetFontSize(12)
+	e.kernelEditorInfo.SetColor(textMuted)
+	e.kernelEditor = widget.NewTextArea(tree, cfg)
+	e.kernelSave = widget.NewButton(tree, "保存", cfg)
+	e.kernelSave.OnClick(c.saveKernelEditor)
+	e.kernelCancel = widget.NewButton(tree, "取消", cfg)
+	e.kernelCancel.OnClick(c.cancelKernelEditor)
 	e.hostInfo = widget.NewText(tree, "", cfg)
 	e.hostInfo.SetFontSize(12)
 	e.hostInfo.SetColor(textMuted)
@@ -272,6 +309,9 @@ func (c *Controller) initExtras(parent appendable) {
 	e.all = []widget.Widget{
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
+		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
+		e.annotateBtn, e.kernelStateText, e.kernelStateText2, e.kernelEditor,
+		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
@@ -759,6 +799,9 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	}
 	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
+		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
+		e.annotateBtn, e.kernelStateText, e.kernelStateText2, e.kernelEditor, e.kernelEditorInfo,
+		e.kernelSave, e.kernelCancel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
 		e.breakRulesBtn,
@@ -776,13 +819,30 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	case "stats":
 		c.set(e.plot, dx, detailY, dw, detailH*0.55)
 		c.set(e.statsText, dx, detailY+detailH*0.55+8, dw, 24)
-		// Three report actions fit on one row in the free lower half; dw is
-		// ~484pt at the default window size, so 3*112 + 2*8 = 352pt fits.
+		// Four 112pt buttons plus 8pt gaps fit the ~484pt detail column.
 		reportY := detailY + detailH*0.55 + 8 + 32
 		c.set(e.reportCSVBtn, dx, reportY, 112, 30)
 		c.set(e.reportMDBtn, dx+120, reportY, 112, 30)
 		c.set(e.importHARBtn, dx+240, reportY, 112, 30)
 		c.set(e.deleteFilteredBtn, dx+360, reportY, 112, 30)
+		row2 := reportY + 38
+		c.set(e.restoreJSONBtn, dx, row2, 112, 30)
+		c.set(e.restoreHARBtn, dx+120, row2, 112, 30)
+		c.set(e.mitmBtn, dx+240, row2, 112, 30)
+		c.set(e.mitmHostsBtn, dx+360, row2, 112, 30)
+		c.set(e.annotateBtn, dx, row2+38, 112, 30)
+		c.set(e.kernelStateText, dx+120, row2+38, dw-120, 24)
+		c.set(e.kernelStateText2, dx, row2+66, dw, 24)
+		if c.kernelEditorMode != "" {
+			// The compact JSON editor replaces the lower action rows so the
+			// same rectangle can host both kernel edit surfaces.
+			hide(e.annotateBtn, e.kernelStateText, e.kernelStateText2)
+			editorY := row2 + 38
+			c.set(e.kernelEditorInfo, dx, editorY, dw, 22)
+			c.set(e.kernelEditor, dx, editorY+28, dw, detailY+detailH-38-(editorY+28)-38)
+			c.set(e.kernelSave, dx, detailY+detailH-34, 96, 30)
+			c.set(e.kernelCancel, dx+104, detailY+detailH-34, 96, 30)
+		}
 	case "hosts":
 		c.set(e.hostInfo, dx, detailY, dw, 22)
 		c.set(e.hostTree, dx, detailY+28, dw, detailH-28)
@@ -859,6 +919,7 @@ func (c *Controller) refreshExtras() {
 			"2xx %d · 3xx %d · 4xx %d · 5xx %d · 隧道 %d",
 			st.ByStatus["2xx"], st.ByStatus["3xx"], st.ByStatus["4xx"],
 			st.ByStatus["5xx"], st.ByStatus["TUNNEL"]))
+		c.updateKernelState()
 	case "hosts":
 		c.rebuildHostTree()
 	case "rules", "paused":

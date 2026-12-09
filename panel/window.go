@@ -6,6 +6,8 @@ package panel
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -150,6 +152,12 @@ type Controller struct {
 	// breakEditorOpen uses the same editor widgets from the paused view to
 	// edit the full breakpoint-rule list as one JSON document.
 	breakEditorOpen bool
+	// kernelEditorMode is "" | "mitm-hosts" | "annotate". The stats view owns
+	// one compact JSON editor shared by both kernel surfaces.
+	kernelEditorMode string
+	// caDir is resolved from -ca-dir (or the default config dir) so a GUI
+	// MITM toggle reuses exactly the CA the CLI would have created.
+	caDir string
 
 	// htmlWarnings are the non-fatal HTML parse findings from frameHTML.
 	// They live on the controller so the status line keeps reporting them
@@ -214,8 +222,8 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		edited:       make(map[string][]byte),
 		spoolBodies:  make(map[int][]byte),
 		sessionFile:  DefaultSessionFile, harFile: DefaultHARFile,
-		curlFile:     DefaultCurlFile, csvFile: DefaultCSVFile,
-		reportFile: DefaultReportFile,
+		curlFile: DefaultCurlFile, csvFile: DefaultCSVFile,
+		reportFile:   DefaultReportFile,
 		htmlWarnings: f.warnings,
 	}
 
@@ -779,6 +787,13 @@ func (c *Controller) CopyProxySetup() {
 	} else {
 		b.WriteString("\nHTTPS 解密未启用；HTTPS 走 CONNECT 隧道透传。\n")
 	}
+	allow, bypass := c.proxy.MITMHosts()
+	spool := c.proxy.SpoolDir()
+	if spool == "" {
+		spool = "未开启"
+	}
+	fmt.Fprintf(&b, "\n断点等待 %s · 完整响应体落盘 %s\n解密范围 允许 %v · 绕过 %v\n",
+		c.proxy.Breakpoints.Timeout(), spool, allow, bypass)
 	c.copyText(b.String(), "代理 / CA 信息")
 }
 
@@ -885,6 +900,20 @@ func (c *Controller) SetReportFile(path string) {
 
 // SessionFile returns the JSON log path currently used by file actions.
 func (c *Controller) SessionFile() string { return c.sessionFile }
+
+// SetCADir points the GUI's runtime MITM toggle at the same CA directory the
+// CLI -mitm path uses. An empty path falls back to the user config directory.
+func (c *Controller) SetCADir(path string) {
+	if strings.TrimSpace(path) != "" {
+		c.caDir = path
+		return
+	}
+	if dir, err := os.UserConfigDir(); err == nil {
+		c.caDir = filepath.Join(dir, "proxyware", "ca")
+	} else {
+		c.caDir = ".proxyware-ca"
+	}
+}
 
 // SetAutoSaveEnabled mirrors a Store configured by the CLI flags.
 func (c *Controller) SetAutoSaveEnabled(v bool) {

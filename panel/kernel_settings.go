@@ -1,0 +1,221 @@
+package panel
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// The stats view owns one compact JSON editor shared by the two kernel
+// surfaces that have no dedicated form: the MITM host scope and a session's
+// note/tags. JSON keeps both round-trippable without adding new widget types.
+
+type mitmHostsDoc struct {
+	Allow  []string `json:"allow"`
+	Bypass []string `json:"bypass"`
+}
+
+type annotationDoc struct {
+	Note string   `json:"note"`
+	Tags []string `json:"tags"`
+}
+
+const (
+	mitmHostsHint = `{"allow":["example.com"],"bypass":["bank.example.com"]} · 空 allow = 解密全部`
+	annotateHint  = `{"note":"重点排查","tags":["重点","retry"]} · 作用于当前选中会话`
+)
+
+func (c *Controller) openKernelEditor(mode string) {
+	e := c.ex
+	if e == nil {
+		return
+	}
+	var doc any
+	switch mode {
+	case "mitm-hosts":
+		allow, bypass := c.proxy.MITMHosts()
+		doc = mitmHostsDoc{Allow: allow, Bypass: bypass}
+		e.kernelEditorInfo.SetText("解密范围 JSON · bypass 优先于 allow")
+	case "annotate":
+		r, ok := c.store.Get(c.selectedID())
+		if !ok {
+			c.postMessage("请先选中一条会话再编辑备注")
+			return
+		}
+		doc = annotationDoc{Note: r.Note, Tags: r.Tags}
+		e.kernelEditorInfo.SetText(fmt.Sprintf("备注 / 标签 JSON · #%d", r.ID))
+	default:
+		return
+	}
+	buf, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		c.postMessage("生成编辑内容失败：" + err.Error())
+		return
+	}
+	e.kernelEditor.SetValue(string(buf))
+	c.kernelEditorMode = mode
+	e.kernelEditor.SetPlaceholder(c.kernelEditorHint())
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+func (c *Controller) cancelKernelEditor() {
+	c.kernelEditorMode = ""
+	if c.tree != nil {
+		c.tree.MarkDirty(c.tree.Root())
+	}
+}
+
+func (c *Controller) saveKernelEditor() {
+	e := c.ex
+	if e == nil || c.kernelEditorMode == "" {
+		return
+	}
+	text := e.kernelEditor.Value()
+	switch c.kernelEditorMode {
+	case "mitm-hosts":
+		var doc mitmHostsDoc
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			c.postMessage("解密范围 JSON 有误：" + err.Error())
+			return
+		}
+		allow, bypass := cleanDocStrings(doc.Allow), cleanDocStrings(doc.Bypass)
+		c.proxy.SetMITMHosts(allow, bypass)
+		c.postMessage(fmt.Sprintf("解密范围已更新：允许 %d · 绕过 %d",
+			len(allow), len(bypass)))
+	case "annotate":
+		var doc annotationDoc
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			c.postMessage("备注 JSON 有误：" + err.Error())
+			return
+		}
+		id := c.selectedID()
+		tags := cleanDocStrings(doc.Tags)
+		if !c.store.Annotate(id, strings.TrimSpace(doc.Note), tags) {
+			c.postMessage("会话已不存在，备注未保存")
+			return
+		}
+		c.loadedKey = ""
+		c.postMessage(fmt.Sprintf("已保存 #%d 的备注 / 标签", id))
+	default:
+		return
+	}
+	c.cancelKernelEditor()
+	c.refresh()
+}
+
+// toggleMITM is the GUI path for Proxy.EnableMITM / DisableMITM. Trusting the
+// local CA remains the operator's decision: the guide is copied through the
+// "复制代理 / CA 信息" menu entry, never installed automatically.
+func (c *Controller) toggleMITM() {
+	if c.proxy.MITMEnabled() {
+		c.proxy.DisableMITM()
+		c.postMessage("HTTPS 解密已关闭 · CONNECT 恢复隧道透传")
+	} else {
+		if err := c.proxy.EnableMITM(c.caDir); err != nil {
+			c.postMessage("开启 HTTPS 解密失败：" + err.Error())
+			return
+		}
+		fp := ""
+		if ca := c.proxy.CA(); ca != nil {
+			fp = ca.Fingerprint()
+			if len(fp) > 12 {
+				fp = fp[:12]
+			}
+		}
+		c.postMessage("HTTPS 解密已开启 · CA " + fp + "（右键可复制完整引导）")
+	}
+	c.updateKernelState()
+	c.updateStatus()
+	c.tree.MarkDirty(c.tree.Root())
+}
+
+// updateKernelState surfaces the kernel getters that had no GUI reader:
+// MITMEnabled, CA().Fingerprint, MITMHosts, SpoolDir and Breakpoints.Timeout.
+func (c *Controller) updateKernelState() {
+	e := c.ex
+	if e == nil {
+		return
+	}
+	mode := "隧道透传"
+	if c.proxy.MITMEnabled() {
+		mode = "已解密"
+		e.mitmBtn.SetContent("关闭解密")
+	} else {
+		e.mitmBtn.SetContent("开启解密")
+	}
+	fp := "无 CA"
+	if ca := c.proxy.CA(); ca != nil {
+		fp = ca.Fingerprint()
+		if len(fp) > 12 {
+			fp = fp[:12]
+		}
+	}
+	allow, bypass := c.proxy.MITMHosts()
+	spool := c.proxy.SpoolDir()
+	if spool == "" {
+		spool = "未开启"
+	}
+	// Two short rows instead of one long one: at 2x DPI a single Text line
+	// clipped after ~45 glyphs and lost the spool/scope information entirely.
+	e.kernelStateText.SetText(fmt.Sprintf("HTTPS %s · CA %s · 断点 %s",
+		mode, fp, c.proxy.Breakpoints.Timeout().Round(time.Millisecond)))
+	e.kernelStateText2.SetText(fmt.Sprintf("落盘 %s · 范围 允许 %d / 绕过 %d",
+		shorten(spool, 24), len(allow), len(bypass)))
+}
+
+// RunRestoreJSON / RunRestoreHAR expose the kernel's replace-on-import
+// semantics. The existing "导入会话 JSON" / "导入 HAR" actions append; these
+// replace the whole session list after the file has been parsed successfully.
+func (c *Controller) RunRestoreJSON() {
+	path := c.sessionFile
+	c.replaceAction(fmt.Sprintf("已替换导入 %s", path), func() (int, error) {
+		return c.store.Restore(path)
+	})
+}
+
+func (c *Controller) RunRestoreHAR() {
+	path := c.harFile
+	c.replaceAction(fmt.Sprintf("已替换导入 HAR %s", path), func() (int, error) {
+		return c.store.RestoreHAR(path)
+	})
+}
+
+func (c *Controller) replaceAction(okPrefix string, fn func() (int, error)) {
+	go func() {
+		n, err := fn()
+		if err != nil {
+			c.postMessage("替换导入失败：" + err.Error())
+			return
+		}
+		// No GUI-thread state here: Store.Restore/RestoreHAR signal Changed(),
+		// and Layout()/refresh() recompute loadedKey on the main thread. Writing
+		// it from this goroutine raced with refresh() under -race.
+		c.postMessage(fmt.Sprintf("%s（%d 条会话）", okPrefix, n))
+	}()
+}
+
+// kernelEditorHint returns the placeholder for the current editor mode. It is
+// separate from the info caption so tests and users see the exact shape.
+func (c *Controller) kernelEditorHint() string {
+	switch c.kernelEditorMode {
+	case "mitm-hosts":
+		return mitmHostsHint
+	case "annotate":
+		return annotateHint
+	default:
+		return ""
+	}
+}
+
+// cleanDocStrings drops empty entries before handing them to the kernel; a
+// trailing comma in a JSON array is easy to leave behind when editing by hand.
+func cleanDocStrings(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		if s := strings.TrimSpace(v); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
