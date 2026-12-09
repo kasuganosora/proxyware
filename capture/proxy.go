@@ -18,10 +18,12 @@ var hopByHop = []string{
 	"Proxy-Authorization", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
 }
 
-// Proxy is a forward HTTP debugging proxy. Plain HTTP, decrypted HTTPS, h2
-// and upgraded WebSocket traffic all flow through one exchange pipeline in
-// exchange.go, so rules, breakpoints and capture behave identically on every
-// protocol. CONNECT sessions that are not intercepted stay opaque tunnels.
+// Proxy is a forward HTTP debugging proxy. Plain HTTP, decrypted HTTPS and h2
+// traffic flow through one exchange pipeline in exchange.go, so rules,
+// breakpoints and capture behave identically on those protocols. WebSocket
+// handshakes share the same request-side rules and breakpoints, then switch to
+// a dedicated bidirectional frame relay. CONNECT sessions that are not
+// intercepted stay opaque tunnels.
 type Proxy struct {
 	Addr  string
 	Store *Store
@@ -232,9 +234,10 @@ func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	// WebSocket must bypass the ordinary exchange pipeline: its Upgrade and
-	// Connection headers are hop-by-hop and would be stripped, and its body is
-	// a bidirectional frame stream rather than one request/response pair.
+	// WebSocket must bypass the exchange pipeline's response half: its Upgrade
+	// and Connection headers are hop-by-hop and would be stripped, and its
+	// body is a bidirectional frame stream rather than one response. The
+	// handshake itself still runs the request-side rules and breakpoints.
 	if isWebSocketUpgrade(r) {
 		p.handleWebSocket(w, r)
 		return

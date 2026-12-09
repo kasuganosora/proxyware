@@ -28,19 +28,31 @@ func isWebSocketUpgrade(r *http.Request) bool {
 // then relays frames in both directions, recording each one on the session.
 func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	host := r.URL.Host
-	if host == "" {
-		host = r.Host
+
+	// Rules and request breakpoints apply to the handshake as well. Give them
+	// a clone with only end-to-end headers: hop-by-hop headers (Upgrade,
+	// Connection and anything they name) must reach the upstream verbatim or
+	// the upgrade would be silently rejected.
+	out := r.Clone(r.Context())
+	out.RequestURI = ""
+	out.TransferEncoding = nil
+	out.Header = r.Header.Clone()
+	hop := r.Header.Clone()
+	stripHopHeaders(out.Header)
+	for k := range hop {
+		if _, kept := out.Header[k]; kept {
+			delete(hop, k)
+		}
 	}
-	if !strings.Contains(host, ":") {
-		host += ":80"
+	if out.URL.Scheme == "" {
+		out.URL.Scheme = "http"
 	}
-	target, err := net.DialTimeout("tcp", host, 8*time.Second)
-	if err != nil {
-		p.failWebSocket(start, err, w, 0)
-		return
+	if out.URL.Host == "" {
+		out.URL.Host = r.Host
 	}
-	defer target.Close()
+	if out.Host == "" {
+		out.Host = r.Host
+	}
 
 	rec := &Record{
 		StartedAt:  start,
@@ -56,21 +68,71 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	id := p.Store.Add(rec)
 
+	var hits []string
+	var breakpoint string
+	if p.Rules != nil {
+		resp, names := p.Rules.Apply(out)
+		hits = append(hits, names...)
+		if resp != nil {
+			p.writeWSRuleResponse(w, id, start, resp, hits)
+			return
+		}
+	}
+	if p.Breakpoints != nil {
+		edit, action, name := p.Breakpoints.Intercept("request", id, out, nil, nil)
+		if name != "" {
+			breakpoint = name
+			if action == BreakDrop {
+				p.completeWSShortCircuit(id, start, 403, "请求已被断点丢弃", hits, name)
+				http.Error(w, "请求已被断点丢弃", http.StatusForbidden)
+				return
+			}
+			applyRequestEdit(out, edit)
+		}
+	}
+	p.Store.Complete(id, func(x *Record) {
+		x.RuleHits = append([]string(nil), hits...)
+		x.Breakpoint = breakpoint
+	})
+	if out.URL.Scheme == "https" || out.URL.Scheme == "wss" {
+		err := fmt.Errorf("WebSocket 握手被重定向到 TLS 目标（%s），暂不支持 wss 上游", out.URL.Scheme)
+		p.failWebSocket(start, err, w, id)
+		return
+	}
+
+	host := out.URL.Host
+	if host == "" {
+		host = out.Host
+	}
+	if !strings.Contains(host, ":") {
+		host += ":80"
+	}
+	target, err := net.DialTimeout("tcp", host, 8*time.Second)
+	if err != nil {
+		p.failWebSocket(start, err, w, id)
+		return
+	}
+	defer target.Close()
+
 	// Forward the handshake verbatim. net/http's own request writer would
 	// remove Upgrade/Connection, so the request line and headers are written
-	// directly onto the upstream socket.
+	// directly onto the upstream socket. `out` carries rule/breakpoint edits;
+	// `hop` restores the untouched handshake headers.
 	upstream := bufio.NewWriter(target)
-	path := r.URL.RequestURI()
+	path := out.URL.RequestURI()
 	if path == "" {
 		path = "/"
 	}
-	fmt.Fprintf(upstream, "%s %s HTTP/1.1\r\n", r.Method, path)
+	fmt.Fprintf(upstream, "%s %s HTTP/1.1\r\n", out.Method, path)
 	// Go's server moves Host out of Header into Request.Host; the upstream
 	// websocket server still needs it on the wire.
-	if r.Header.Get("Host") == "" {
-		fmt.Fprintf(upstream, "Host: %s\r\n", r.Host)
+	fmt.Fprintf(upstream, "Host: %s\r\n", out.Host)
+	for k, values := range out.Header {
+		for _, v := range values {
+			fmt.Fprintf(upstream, "%s: %s\r\n", k, v)
+		}
 	}
-	for k, values := range r.Header {
+	for k, values := range hop {
 		for _, v := range values {
 			fmt.Fprintf(upstream, "%s: %s\r\n", k, v)
 		}
@@ -81,7 +143,11 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := http.ReadResponse(bufio.NewReader(target), r)
+	// Keep this reader: http.ReadResponse may prefetch bytes past the header
+	// block when the upstream writes its 101 and first frame together. Reading
+	// frames from `target` directly would drop those bytes on the floor.
+	upstreamReader := bufio.NewReader(target)
+	resp, err := http.ReadResponse(upstreamReader, r)
 	if err != nil {
 		p.failWebSocket(start, err, w, id)
 		return
@@ -127,7 +193,7 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		// Buffered writes must be flushed per frame, otherwise the client
 		// would not see a message until the connection closed.
-		p.relayWSFrames(target, &autoFlushWriter{Writer: clientWriter},
+		p.relayWSFrames(upstreamReader, &autoFlushWriter{Writer: clientWriter},
 			"server", id, &seq, &bytesIn)
 		if tc, ok := target.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
@@ -261,6 +327,35 @@ func (p *prefixCapture) Write(b []byte) (int, error) {
 		p.buf = append(p.buf, b[:n]...)
 	}
 	return len(b), nil
+}
+
+// writeWSRuleResponse serves a Block/Map Local response in place of the
+// upgrade, so short-circuiting rules apply to WebSocket handshakes too.
+func (p *Proxy) writeWSRuleResponse(w http.ResponseWriter, id int, start time.Time,
+	resp *http.Response, hits []string) {
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	copyHeaders(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
+	p.completeWSShortCircuit(id, start, resp.StatusCode, string(body), hits, "")
+	p.Store.Complete(id, func(x *Record) {
+		x.RespHeaders = flattenHeaders(resp.Header)
+		x.RespRaw = append([]byte(nil), body...)
+	})
+}
+
+func (p *Proxy) completeWSShortCircuit(id int, start time.Time, status int,
+	body string, hits []string, breakpoint string) {
+	p.Store.Complete(id, func(x *Record) {
+		x.Status = fmt.Sprintf("%d", status)
+		x.Reason = http.StatusText(status)
+		x.RespBody = sanitizeBody([]byte(body))
+		x.RespSize = len(body)
+		x.Duration = time.Since(start)
+		x.RuleHits = append([]string(nil), hits...)
+		x.Breakpoint = breakpoint
+	})
 }
 
 func (p *Proxy) failWebSocket(start time.Time, err error, w http.ResponseWriter, id int) {
