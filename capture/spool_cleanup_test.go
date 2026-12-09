@@ -163,3 +163,47 @@ func TestSpoolCleanupIsInertWithoutSpoolDir(t *testing.T) {
 		t.Errorf("file was deleted without a configured spool dir: %v", err)
 	}
 }
+
+// A body file name that passes spoolPathAllowed must still be a regular file:
+// a symlink inside the spool directory would otherwise let the GUI read an
+// arbitrary target under the guarded path.
+func TestSpooledBodyRejectsSymlinkInsideSpoolDir(t *testing.T) {
+	s := NewStore()
+	dir := t.TempDir()
+	s.SetSpoolDir(dir)
+	outside := filepath.Join(t.TempDir(), "secret.bin")
+	if err := os.WriteFile(outside, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "proxyware-body-link.bin")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	r := &Record{BodyPath: link}
+	if !s.HasSpooledBody(r) {
+		t.Fatal("guard should accept the naming convention; the read itself must reject symlinks")
+	}
+	if got, err := s.SpooledBody(r); err == nil {
+		t.Fatalf("symlink target was read through the guarded path: %q", got)
+	}
+}
+
+// The removal guard must also refuse to delete a symlink target.
+func TestSpoolCleanupRejectsSymlinkInsideSpoolDir(t *testing.T) {
+	s := NewStore()
+	dir := t.TempDir()
+	s.SetSpoolDir(dir)
+	outside := filepath.Join(t.TempDir(), "keep.bin")
+	if err := os.WriteFile(outside, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "proxyware-body-link.bin")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	s.Add(&Record{Method: "GET", Status: "200", BodyPath: link})
+	s.Clear()
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("symlink target was removed by cleanup: %v", err)
+	}
+}

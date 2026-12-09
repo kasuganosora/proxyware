@@ -101,7 +101,23 @@ func (s *Store) SpooledBody(r *Record) ([]byte, error) {
 	if !s.HasSpooledBody(r) {
 		return nil, ErrSpoolUnavailable
 	}
-	st, err := os.Stat(r.BodyPath)
+	// Lstat (not Stat) so a same-named symlink planted inside the spool dir
+	// cannot turn the guarded read into a read of an arbitrary file.
+	li, err := os.Lstat(r.BodyPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取完整响应体失败: %w", err)
+	}
+	if !li.Mode().IsRegular() {
+		return nil, fmt.Errorf("读取完整响应体失败: %s 不是常规文件", r.BodyPath)
+	}
+	f, err := os.Open(r.BodyPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取完整响应体失败: %w", err)
+	}
+	defer f.Close()
+	// Stat the opened descriptor, not the path: the size check and the read
+	// must describe the same file object.
+	st, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("读取完整响应体失败: %w", err)
 	}
@@ -109,7 +125,7 @@ func (s *Store) SpooledBody(r *Record) ([]byte, error) {
 		return nil, fmt.Errorf("完整响应体 %d 字节超过查看上限 %d 字节，请直接打开落盘文件",
 			st.Size(), MaxSpoolBodyRead)
 	}
-	b, err := os.ReadFile(r.BodyPath)
+	b, err := io.ReadAll(io.LimitReader(f, MaxSpoolBodyRead))
 	if err != nil {
 		return nil, fmt.Errorf("读取完整响应体失败: %w", err)
 	}
