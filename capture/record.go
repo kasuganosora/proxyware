@@ -296,7 +296,11 @@ func (r *Record) compose(request bool, full []byte) string {
 	}
 	fmt.Fprintf(&b, "%s %s %s\n", protocolLabel(r), r.Status, r.Reason)
 	writeHeaders(&b, r.RespHeaders)
-	if label := r.BodyEncodingLabel(false); label != "" {
+	label := r.BodyEncodingLabel(false)
+	if full != nil {
+		label = r.BodyEncodingLabelWith(full, false)
+	}
+	if label != "" {
 		fmt.Fprintf(&b, "# %s（Hex 视图仍为原始字节）\n", label)
 	}
 	b.WriteString("\n")

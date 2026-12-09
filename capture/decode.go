@@ -171,6 +171,26 @@ func (r *Record) BodyEncodingLabel(request bool) string {
 		headers = r.RespHeaders
 	}
 	_, enc := DecodeBody(r.RawBody(request), headers)
+	return encodingLabel(enc)
+}
+
+// BodyEncodingLabelWith describes readable text rendered from explicitly
+// supplied full bytes (a spool read) rather than from the capped preview.
+// A truncated preview of a stacked encoding can be undecodable while the
+// complete stream is not; labelling the full view from the preview would
+// claim "未解码" next to successfully decoded text.
+func (r *Record) BodyEncodingLabelWith(raw []byte, request bool) string {
+	var headers []Header
+	if request {
+		headers = r.ReqHeaders
+	} else {
+		headers = r.RespHeaders
+	}
+	_, enc := displayBody(raw, headers)
+	return encodingLabel(enc)
+}
+
+func encodingLabel(enc string) string {
 	if enc == "" {
 		return ""
 	}

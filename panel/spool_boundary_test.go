@@ -338,3 +338,77 @@ func TestSpoolMenuItemIsHittableInTheRealFrame(t *testing.T) {
 	}
 	_ = root
 }
+
+// Hex edits are cached per (record, side). Deleting a session must drop its
+// edited bytes just like the spool cache; otherwise a long debugging session
+// with MaxSessions set leaks one full Hex buffer per evicted record.
+func TestHexEditsArePrunedWithKernelRecordSet(t *testing.T) {
+	c, store, _ := spoolBoundaryController(t)
+	a := &localcapture.Record{Method: "GET", Host: "a.example.com", Status: "200"}
+	b := &localcapture.Record{Method: "GET", Host: "b.example.com", Status: "200"}
+	store.Add(a)
+	store.Add(b)
+	c.refresh()
+	c.selectRecordIndex(0)
+	c.setView("hex")
+	c.rememberEdit([]byte{0xAA, 0xBB, 0xCC})
+	if len(c.edited) != 1 {
+		t.Fatalf("edit was not cached: %+v", c.edited)
+	}
+	store.Delete(a.ID)
+	c.refresh()
+	if len(c.edited) != 0 {
+		t.Fatalf("deleted session still holds %d edited buffers", len(c.edited))
+	}
+	// A live session's edit must survive the same refresh.
+	c.selectRecordIndex(0)
+	c.rememberEdit([]byte{0x01})
+	store.Add(&localcapture.Record{Method: "GET", Host: "c.example.com", Status: "200"})
+	c.refresh()
+	if len(c.edited) != 1 {
+		t.Fatalf("live edit was dropped: %+v", c.edited)
+	}
+	store.Clear()
+	c.refresh()
+	if len(c.edited) != 0 {
+		t.Fatal("Clear left edited buffers behind")
+	}
+}
+
+// The metrics header must describe the full body too, not the capped preview.
+func TestSpoolFullBodyMetricsUsesFullEncodingLabel(t *testing.T) {
+	c, store, dir := spoolBoundaryController(t)
+	var gz bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&gz, gzip.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Write(append(bytes.Repeat([]byte("data "), 4000), []byte("TAIL")...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	full := gz.Bytes()
+	if len(full) <= localcapture.MaxBodyBytes {
+		t.Fatal("fixture too small")
+	}
+	rec := spoolRecord(t, dir, full)
+	rec.RespHeaders = []localcapture.Header{{Key: "Content-Encoding", Value: "gzip"}}
+	// A hand-edited / imported preview that cannot be decoded at all.
+	rec.RespRaw = []byte("not-a-gzip-stream")
+	rec.RespBody = ""
+	store.Add(rec)
+	c.refresh()
+	c.selectRecordIndex(0)
+	if !strings.Contains(c.metricsText.Text(), "编码 gzip 未") {
+		t.Fatalf("preview metrics should flag the broken preview: %q", c.metricsText.Text())
+	}
+	if err := c.loadSpooledBody(rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.metricsText.Text(); !strings.Contains(got, "已解码 gzip") ||
+		strings.Contains(got, "编码 gzip 未") {
+		t.Fatalf("full-body metrics kept the preview's encoding label: %q", got)
+	}
+}

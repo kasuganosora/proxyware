@@ -1097,9 +1097,10 @@ func (c *Controller) refresh() {
 	prevID := c.selectedID()
 	c.records = c.store.Snapshot()
 	// A session deleted, cleared or evicted by MaxSessions also loses its
-	// spool file; drop the cached full body so the inspector cannot keep
-	// displaying bytes for a session that no longer exists.
-	if len(c.spoolBodies) > 0 {
+	// spool file and its Hex edits. Both caches must follow the kernel's
+	// record set, or the GUI keeps full body bytes for dead sessions forever
+	// (IDs are monotonic, so stale entries never collide — they just leak).
+	if len(c.spoolBodies) > 0 || len(c.edited) > 0 {
 		live := make(map[int]bool, len(c.records))
 		for i := range c.records {
 			live[c.records[i].ID] = true
@@ -1108,6 +1109,12 @@ func (c *Controller) refresh() {
 			if !live[id] {
 				delete(c.spoolBodies, id)
 				c.loadedKey = ""
+			}
+		}
+		for key := range c.edited {
+			id, err := strconv.Atoi(strings.SplitN(key, "|", 2)[0])
+			if err != nil || !live[id] {
+				delete(c.edited, key)
 			}
 		}
 	}
@@ -1494,14 +1501,20 @@ func (c *Controller) updateDetail() {
 	// and pretty-printed content while Hex/Replay still use the wire bytes.
 	// Keep the labels short — this line is clipped at 2x DPI on narrow panes.
 	if !request {
-		if full, ok := c.spoolBodies[r.ID]; ok {
+		var full []byte
+		if b, ok := c.spoolBodies[r.ID]; ok {
+			full = b
 			metrics = append(metrics, fmt.Sprintf("完整体 %d B", len(full)))
 		}
-		if label := r.BodyEncodingLabel(false); label != "" {
+		label := r.BodyEncodingLabel(false)
+		if full != nil {
+			label = r.BodyEncodingLabelWith(full, false)
+		}
+		if label != "" {
 			metrics = append(metrics, shorten(label, 10))
 		}
 		displayText := ""
-		if full, ok := c.spoolBodies[r.ID]; ok {
+		if full != nil {
 			displayText, _ = capture.DecodeBody(full, r.RespHeaders)
 		} else {
 			displayText, _ = r.DisplayBody(false)
