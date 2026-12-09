@@ -133,6 +133,9 @@ type Controller struct {
 	// when creating a new rule; otherwise it is the ID being edited.
 	ruleEditorOpen bool
 	ruleEditingID  string
+	// breakEditorOpen uses the same editor widgets from the paused view to
+	// edit the full breakpoint-rule list as one JSON document.
+	breakEditorOpen bool
 
 	// htmlWarnings are the non-fatal HTML parse findings from frameHTML.
 	// They live on the controller so the status line keeps reporting them
@@ -441,10 +444,9 @@ func (c *Controller) setView(v string) {
 	}
 	c.view = v
 	c.loadedKey = ""
-	// The rule editor is a mode of the rules view, not a view of its own.
-	if v != "rules" {
-		c.cancelRuleEditor()
-	}
+	// JSON editors are modes of a single view, not views of their own. Any
+	// view switch must close both, including paused -> rules.
+	c.cancelEditor()
 	c.updateTabs()
 	c.updateDetail()
 	c.refreshExtras()

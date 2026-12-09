@@ -46,6 +46,7 @@ type extras struct {
 	ruleEditorInfo  *widget.Text
 	ruleSave        *widget.Button
 	ruleCancel      *widget.Button
+	breakRulesBtn   *widget.Button
 	ruleIDs         []string
 	ruleSelected    string
 	pausedTable     *widget.Table
@@ -219,7 +220,9 @@ func (c *Controller) initExtras(parent appendable) {
 	e.ruleSave = widget.NewButton(tree, "保存", cfg)
 	e.ruleSave.OnClick(func() { c.saveRuleEditor() })
 	e.ruleCancel = widget.NewButton(tree, "取消", cfg)
-	e.ruleCancel.OnClick(func() { c.cancelRuleEditor() })
+	e.ruleCancel.OnClick(func() { c.cancelEditor() })
+	e.breakRulesBtn = widget.NewButton(tree, "断点规则", cfg)
+	e.breakRulesBtn.OnClick(func() { c.openBreakEditor() })
 
 	e.pausedTable = widget.NewTable(tree, []widget.TableColumn{
 		{ColKey: "id", Title: "#", Width: 60},
@@ -256,6 +259,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
+		e.breakRulesBtn,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop,
 	}
 	for _, w := range e.all {
@@ -726,7 +730,15 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
+		e.breakRulesBtn,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop)
+	// Both the rules and the paused view can own the same JSON editor widgets.
+	placeEditor := func() {
+		c.set(e.ruleEditorInfo, dx, detailY, dw, 22)
+		c.set(e.ruleEditor, dx, detailY+28, dw, detailH-72)
+		c.set(e.ruleSave, dx, detailY+detailH-38, 96, 30)
+		c.set(e.ruleCancel, dx+104, detailY+detailH-38, 96, 30)
+	}
 	switch c.view {
 	case "diff":
 		c.set(e.diff, dx, detailY, dw, detailH)
@@ -737,11 +749,8 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.hostInfo, dx, detailY, dw, 22)
 		c.set(e.hostTree, dx, detailY+28, dw, detailH-28)
 	case "rules":
-		if c.ruleEditorOpen {
-			c.set(e.ruleEditorInfo, dx, detailY, dw, 22)
-			c.set(e.ruleEditor, dx, detailY+28, dw, detailH-72)
-			c.set(e.ruleSave, dx, detailY+detailH-38, 96, 30)
-			c.set(e.ruleCancel, dx+104, detailY+detailH-38, 96, 30)
+		if c.ruleEditorOpen || c.breakEditorOpen {
+			placeEditor()
 		} else {
 			c.set(e.rulesInfo, dx, detailY, dw, 22)
 			c.set(e.rulesTable, dx, detailY+28, dw, detailH-72)
@@ -751,6 +760,10 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 			c.set(e.ruleNew, dx+344, detailY+detailH-38, 96, 30)
 		}
 	case "paused":
+		if c.breakEditorOpen {
+			placeEditor()
+			break
+		}
 		tableH := detailH * 0.38
 		if tableH < 90 {
 			tableH = 90
@@ -765,6 +778,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.pausedEditor, dx, editorY, dw, editorH)
 		c.set(e.pausedContinue, dx, detailY+detailH-36, 96, 30)
 		c.set(e.pausedDrop, dx+104, detailY+detailH-36, 96, 30)
+		c.set(e.breakRulesBtn, dx+208, detailY+detailH-36, 104, 30)
 	}
 }
 

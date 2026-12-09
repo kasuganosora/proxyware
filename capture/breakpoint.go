@@ -168,6 +168,14 @@ func (m *BreakpointManager) SetPath(path string) error {
 	return m.Load(path)
 }
 
+// Path returns the persistence file, mirroring RuleSet.Path so callers can
+// verify or reload a stored breakpoint list without knowing the internals.
+func (m *BreakpointManager) Path() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.path
+}
+
 func (m *BreakpointManager) Load(path string) error {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {

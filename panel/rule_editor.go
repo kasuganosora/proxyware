@@ -43,6 +43,7 @@ func (c *Controller) openRuleEditor(id string) {
 	}
 	c.ruleEditingID = id
 	c.ruleEditorOpen = true
+	c.breakEditorOpen = false
 	if id == "" {
 		e.ruleEditor.SetValue(ruleEditorTemplate)
 		e.ruleEditorInfo.SetText(ruleEditorHint)
@@ -59,7 +60,7 @@ func (c *Controller) openRuleEditor(id string) {
 		}
 		if !found {
 			c.postMessage("规则已不存在")
-			c.cancelRuleEditor()
+			c.cancelEditor()
 			return
 		}
 		e.ruleEditorInfo.SetText(fmt.Sprintf("编辑 %s · 保存后立即生效", id))
@@ -69,7 +70,14 @@ func (c *Controller) openRuleEditor(id string) {
 
 func (c *Controller) saveRuleEditor() {
 	e := c.ex
-	if e == nil || !c.ruleEditorOpen {
+	if e == nil {
+		return
+	}
+	if c.breakEditorOpen {
+		c.saveBreakEditor()
+		return
+	}
+	if !c.ruleEditorOpen {
 		return
 	}
 	r, err := parseRuleDocument(e.ruleEditor.Value())
@@ -89,7 +97,7 @@ func (c *Controller) saveRuleEditor() {
 		c.postMessage("保存失败：" + shorten(err.Error(), 24))
 		return
 	}
-	c.cancelRuleEditor()
+	c.cancelEditor()
 	e.ruleSelected = saved.ID
 	c.postMessage("已保存：" + shorten(saved.Name, 16))
 	c.refreshExtras()
@@ -97,9 +105,10 @@ func (c *Controller) saveRuleEditor() {
 	c.tree.MarkDirty(c.tree.Root())
 }
 
-func (c *Controller) cancelRuleEditor() {
+func (c *Controller) cancelEditor() {
 	c.ruleEditorOpen = false
 	c.ruleEditingID = ""
+	c.breakEditorOpen = false
 	if c.tree != nil {
 		c.tree.MarkDirty(c.tree.Root())
 	}
