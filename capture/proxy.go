@@ -147,7 +147,7 @@ func (p *Proxy) Start() error {
 	// field from this goroutine would then be an unsynchronised access.
 	// The dispatch listener peels off h2c prior-knowledge connections before
 	// net/http sees them.
-	dispatch := &h2DispatchListener{Listener: ln, proxy: p}
+	dispatch := newH2DispatchListener(ln, p)
 	go func() {
 		err := srv.Serve(dispatch)
 		if err == nil || errors.Is(err, http.ErrServerClosed) {
