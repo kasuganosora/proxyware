@@ -412,3 +412,43 @@ func TestSpoolFullBodyMetricsUsesFullEncodingLabel(t *testing.T) {
 		t.Fatalf("full-body metrics kept the preview's encoding label: %q", got)
 	}
 }
+
+// Loading full bodies one after another must not grow the GUI cache without
+// bound; the oldest (smallest monotonic ID) is evicted first.
+func TestSpoolBodyCacheIsBounded(t *testing.T) {
+	c, store, dir := spoolBoundaryController(t)
+	full := bytes.Repeat([]byte{0x44}, localcapture.MaxBodyBytes+128)
+	var ids []int
+	for i := 0; i < maxCachedSpoolBodies+3; i++ {
+		r := spoolRecord(t, dir, full)
+		// Each session needs its own spool file name so cleanup does not
+		// remove a later record's file.
+		name := filepath.Join(dir, fmt.Sprintf("proxyware-body-%d.bin", i))
+		if err := os.WriteFile(name, full, 0600); err != nil {
+			t.Fatal(err)
+		}
+		r.BodyPath = name
+		store.Add(r)
+		ids = append(ids, r.ID)
+	}
+	c.refresh()
+	for _, id := range ids {
+		if err := c.loadSpooledBody(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(c.spoolBodies) != maxCachedSpoolBodies {
+		t.Fatalf("cache holds %d bodies, want the cap %d", len(c.spoolBodies), maxCachedSpoolBodies)
+	}
+	want := ids[len(ids)-maxCachedSpoolBodies:]
+	for _, id := range want {
+		if _, ok := c.spoolBodies[id]; !ok {
+			t.Fatalf("newest session #%d was evicted", id)
+		}
+	}
+	for _, id := range ids[:len(ids)-maxCachedSpoolBodies] {
+		if _, ok := c.spoolBodies[id]; ok {
+			t.Fatalf("oldest session #%d should have been evicted", id)
+		}
+	}
+}

@@ -23,7 +23,7 @@ func kernelDiagnostics(r *capture.Record, request bool) string {
 		mitm = " · 已解密"
 	}
 	if proto != "HTTP/1.1" || r.MITM {
-		fmt.Fprintf(&b, "\n\n── 协议 ──\n%s%s · 来源 %s\n", proto, mitm, r.Source)
+		fmt.Fprintf(&b, "\n\n── 协议 ──\n%s%s\n", proto, mitm)
 	}
 	if len(r.RuleHits) > 0 || r.Breakpoint != "" {
 		if b.Len() == 0 {
@@ -37,14 +37,22 @@ func kernelDiagnostics(r *capture.Record, request bool) string {
 			fmt.Fprintf(&b, "断点：%s\n", r.Breakpoint)
 		}
 	}
-	// ClientAddr and ReplayOf are kernel-only provenance until this point:
-	// ReplayLabel reached the search index but neither field was visible in
-	// any inspector panel.
-	if r.ClientAddr != "" || r.ReplayOf > 0 {
+	// Source, ClientAddr and ReplayOf are kernel-only provenance until this
+	// point: ReplayLabel reached the search index but neither field was
+	// visible in any inspector panel, and an ordinary replay session looked
+	// exactly like a captured one.
+	// Ordinary captures stay quiet: a plain HTTP/1.1 session should not get
+	// a diagnostic section just for being captured. Replays, MITM and imports
+	// are the sources an operator needs to tell apart.
+	ordinary := r.Source == "" || r.Source == "proxy" || r.Source == "capture"
+	if !ordinary || r.ClientAddr != "" || r.ReplayOf > 0 {
 		if b.Len() == 0 {
 			b.WriteString("\n\n")
 		}
 		fmt.Fprintf(&b, "── 会话来源 ──\n")
+		if !ordinary {
+			fmt.Fprintf(&b, "捕获来源：%s\n", r.Source)
+		}
 		if r.ClientAddr != "" {
 			fmt.Fprintf(&b, "客户端：%s\n", r.ClientAddr)
 		}

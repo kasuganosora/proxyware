@@ -128,3 +128,30 @@ func TestKernelProvenanceStaysHiddenWhenAbsent(t *testing.T) {
 		t.Fatal("empty provenance should not add an empty section")
 	}
 }
+
+// A replay typed from scratch (ReplayOf == 0) used to be indistinguishable
+// from a captured session in the inspector.
+func TestReplaySourceIsVisibleWithoutNoiseForPlainCaptures(t *testing.T) {
+	c, _ := setupBoundaryController(t)
+	c.store.Add(&localcapture.Record{
+		Method: "GET", Host: "api.example.com", Status: "200", Source: "replay",
+	})
+	c.refresh()
+	c.selectRecordIndex(0)
+	got := c.textView.Text()
+	if !strings.Contains(got, "捕获来源：replay") {
+		t.Fatalf("replay provenance missing: %q", shorten(got, 300))
+	}
+	if strings.Contains(got, "── 协议 ──") {
+		t.Fatal("plain HTTP/1.1 replay should not add a protocol section")
+	}
+	c.store.Clear()
+	c.store.Add(&localcapture.Record{
+		Method: "GET", Host: "api.example.com", Status: "200", Source: "proxy",
+	})
+	c.refresh()
+	c.selectRecordIndex(0)
+	if strings.Contains(c.textView.Text(), "── 会话来源 ──") {
+		t.Fatal("ordinary capture gained a noisy provenance section")
+	}
+}

@@ -19,6 +19,11 @@ import (
 	"github.com/kasuganosora/ui/widget"
 )
 
+// Each cached spool body can be up to capture.MaxSpoolBodyRead, so the GUI
+// keeps only a handful at a time. Record IDs are monotonic, so the smallest
+// cached ID is the oldest and can be evicted deterministically.
+const maxCachedSpoolBodies = 4
+
 const (
 	toolbarH float32 = 84 // two rows: primary actions + filters/replay/export
 	statusH  float32 = 28
@@ -1379,6 +1384,17 @@ func (c *Controller) loadSpooledBody(id int) error {
 	full, err := c.store.SpooledBody(&rec)
 	if err != nil {
 		return err
+	}
+	if _, exists := c.spoolBodies[id]; !exists {
+		for len(c.spoolBodies) >= maxCachedSpoolBodies {
+			oldest := 0
+			for cached := range c.spoolBodies {
+				if oldest == 0 || cached < oldest {
+					oldest = cached
+				}
+			}
+			delete(c.spoolBodies, oldest)
+		}
 	}
 	c.spoolBodies[id] = full
 	// The full body belongs to the response half; silently leaving the
