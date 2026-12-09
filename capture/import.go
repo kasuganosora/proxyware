@@ -150,6 +150,10 @@ func (s *Store) Restore(path string) (int, error) {
 	if maxID > s.nextID {
 		s.nextID = maxID
 	}
+	// Replacing the list is an eviction of every old record. Without this,
+	// their spooled full bodies stay on disk forever (Delete/Clear/trim all
+	// go through discardRecordsLocked).
+	s.discardRecordsLocked(s.records)
 	s.records = replaced
 	s.trimLocked()
 	s.signal()

@@ -83,6 +83,16 @@ func (p *Proxy) SetMITMHosts(allow, bypass []string) {
 	p.mitmMu.Unlock()
 }
 
+// MITMHosts returns a detached copy of the interception allow/bypass lists.
+// The GUI needs to read them before editing; without a getter the only way to
+// surface the current scope was to keep a second, easily stale copy in the UI.
+func (p *Proxy) MITMHosts() (allow, bypass []string) {
+	p.mitmMu.RLock()
+	defer p.mitmMu.RUnlock()
+	return append([]string(nil), p.mitmHosts...),
+		append([]string(nil), p.mitmBypass...)
+}
+
 func (p *Proxy) shouldMITM(authority string) bool {
 	p.mitmMu.RLock()
 	enabled, allow, bypass := p.mitmEnabled, p.mitmHosts, p.mitmBypass

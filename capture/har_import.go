@@ -161,6 +161,7 @@ func (s *Store) RestoreHAR(path string) (int, error) {
 		r.ID = s.nextID
 		replaced = append(replaced, detachRecord(r))
 	}
+	s.discardRecordsLocked(s.records)
 	s.records = replaced
 	s.trimLocked()
 	s.signal()
