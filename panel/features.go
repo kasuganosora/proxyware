@@ -369,6 +369,7 @@ func (c *Controller) buildContextMenu() {
 			c.postMessage(fmt.Sprintf("已删除 #%d", e.menuRecord))
 		}
 	})
+	item("屏蔽此路径", func() { c.blockMenuRecordPath() })
 	item("查看 Hex", func() {
 		if i := c.indexOfID(e.menuRecord); i >= 0 {
 			c.selectRecordIndex(i)
@@ -472,6 +473,30 @@ func (c *Controller) menuRecordURL() string {
 		return r.AbsoluteURL()
 	}
 	return ""
+}
+
+// blockMenuRecordPath turns the right-clicked session into a persisted Block
+// rule. CONNECT tunnels are excluded: they bypass the rule pipeline entirely,
+// so a path/host rule for them would look active but never fire.
+func (c *Controller) blockMenuRecordPath() {
+	r := c.menuRecord()
+	if r == nil || r.Tunnel || r.Path == "" || r.Path == r.Host {
+		c.postMessage("该会话无法生成屏蔽规则")
+		return
+	}
+	name := "屏蔽 " + shorten(r.Path, 16)
+	if _, err := c.proxy.Rules.Upsert(capture.Rule{
+		Name: name, Enabled: true, Kind: capture.RuleBlock,
+		Match: capture.RuleMatch{Path: r.Path}, Status: 403,
+		Body: "blocked by Proxyware",
+	}); err != nil {
+		c.postMessage("添加屏蔽规则失败")
+		return
+	}
+	c.postMessage("已添加：" + name)
+	c.refreshExtras()
+	c.updateStatus()
+	c.tree.MarkDirty(c.tree.Root())
 }
 
 func (c *Controller) menuRecordCurl() string {
