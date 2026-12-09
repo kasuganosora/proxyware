@@ -195,6 +195,35 @@ func (c *Controller) replaceAction(okPrefix string, fn func() (int, error)) {
 	}()
 }
 
+// RunFlushAutoSave exposes Store.FlushAutoSave: the debounced writer normally
+// commits within 200ms, but an operator closing the app or handing the log to
+// someone else needs a durable file at a known point.
+func (c *Controller) RunFlushAutoSave() {
+	if !c.autoSaveEnabled() {
+		c.postMessage("请先开启自动保存")
+		return
+	}
+	go func() {
+		if err := c.store.FlushAutoSave(); err != nil {
+			c.postMessage("立即保存失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("已立即保存（第 %d 次写入）", c.store.AutoSaveWrites()))
+	}()
+}
+
+// CopyCAPEM gives clients the certificate bytes to import into their trust
+// store. CAPath() only names a file on this machine, which is useless when
+// the client runs in a VM, container or another device.
+func (c *Controller) CopyCAPEM() {
+	ca := c.proxy.CA()
+	if ca == nil {
+		c.postMessage("请先开启 HTTPS 解密再复制 CA 证书")
+		return
+	}
+	c.copyText(string(ca.CACertPEM()), "CA 证书 PEM")
+}
+
 // kernelEditorHint returns the placeholder for the current editor mode. It is
 // separate from the info caption so tests and users see the exact shape.
 func (c *Controller) kernelEditorHint() string {

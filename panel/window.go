@@ -145,7 +145,6 @@ type Controller struct {
 	curlFile    string
 	csvFile     string
 	reportFile  string
-	autoSaveOn  bool
 
 	// ex owns the widgets added in features.go (tabs, context menu, toast,
 	// splitter, diff/stats/host views).
@@ -800,6 +799,11 @@ func (c *Controller) CopyProxySetup() {
 	}
 	fmt.Fprintf(&b, "\n断点等待 %s · 完整响应体落盘 %s\n解密范围 允许 %v · 绕过 %v\n",
 		c.proxy.Breakpoints.Timeout(), spool, allow, bypass)
+	savePath := c.store.AutoSavePath()
+	if savePath == "" {
+		savePath = "未开启"
+	}
+	fmt.Fprintf(&b, "自动保存 %s · 已写入 %d 次\n", savePath, c.store.AutoSaveWrites())
 	c.copyText(b.String(), "代理 / CA 信息")
 }
 
@@ -842,20 +846,21 @@ func (c *Controller) RunImportHAR() {
 	}, "会话")
 }
 
-// ToggleAutoSave persists every subsequent capture to sessionFile. The state
-// lives on the Controller as well as the Store so the status line and the
-// context-menu label can reflect it without probing the Store on every frame.
+// autoSaveEnabled reads the kernel's own persistence state. A mirrored bool
+// on the Controller could silently disagree after CLI wiring, tests or a
+// Store re-point, leaving the status line and the menu label wrong.
+func (c *Controller) autoSaveEnabled() bool { return c.store.AutoSavePath() != "" }
+
+// ToggleAutoSave persists every subsequent capture to sessionFile.
 func (c *Controller) ToggleAutoSave() {
-	if c.autoSaveOn {
+	if c.autoSaveEnabled() {
 		c.store.DisableAutoSave()
-		c.autoSaveOn = false
 		c.postMessage("自动保存已关闭")
 	} else {
 		if err := c.store.EnableAutoSave(c.sessionFile); err != nil {
 			c.postMessage("开启自动保存失败：" + err.Error())
 			return
 		}
-		c.autoSaveOn = true
 		c.postMessage("自动保存已开启 · " + c.sessionFile)
 	}
 	c.updateStatus()
@@ -873,7 +878,7 @@ func (c *Controller) SetSessionFile(path string) {
 		return
 	}
 	c.sessionFile = path
-	if c.autoSaveOn {
+	if c.autoSaveEnabled() {
 		_ = c.store.EnableAutoSave(path)
 	}
 	c.updateStatus()
@@ -921,9 +926,17 @@ func (c *Controller) SetCADir(path string) {
 	}
 }
 
-// SetAutoSaveEnabled mirrors a Store configured by the CLI flags.
+// SetAutoSaveEnabled reconciles the GUI with a Store configured by CLI flags.
+// The kernel remains the single source of truth; this never writes a second
+// copy of the state.
 func (c *Controller) SetAutoSaveEnabled(v bool) {
-	c.autoSaveOn = v
+	if v && !c.autoSaveEnabled() {
+		if err := c.store.EnableAutoSave(c.sessionFile); err != nil {
+			c.postMessage("开启自动保存失败：" + err.Error())
+		}
+	} else if !v && c.autoSaveEnabled() {
+		c.store.DisableAutoSave()
+	}
 	if c.ex != nil {
 		c.buildContextMenu()
 	}
@@ -1179,6 +1192,16 @@ func (c *Controller) refresh() {
 			c.loadedKey = ""
 		}
 	}
+	// The replay editor remembers the session its form was loaded from.
+	// ReplaySpec.FromID becomes Record.ReplayOf, so a deleted/evicted source
+	// must not leave a dangling #ID in the new session's provenance. The
+	// typed-in method/URL/headers/body are edits, not record state, and stay.
+	if c.rpFromID > 0 && c.indexOfID(c.rpFromID) < 0 {
+		c.rpFromID = 0
+		c.rpID.SetValue("")
+		c.rpInfo.SetText("来源会话已移除 · 自定义请求")
+		c.loadedKey = ""
+	}
 	// A session deleted, cleared or evicted by MaxSessions also loses its
 	// spool file and its Hex edits. Both caches must follow the kernel's
 	// record set, or the GUI keeps full body bytes for dead sessions forever
@@ -1387,9 +1410,9 @@ func (c *Controller) kernelStateSignature() string {
 		fp = ca.Fingerprint()
 	}
 	allow, bypass := c.proxy.MITMHosts()
-	return fmt.Sprintf("%t|%s|%s|%s|%s|%s", c.proxy.MITMEnabled(), fp,
+	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s", c.proxy.MITMEnabled(), fp,
 		strings.Join(allow, ","), strings.Join(bypass, ","),
-		c.proxy.SpoolDir(), c.proxy.Breakpoints.Timeout())
+		c.proxy.SpoolDir(), c.proxy.Breakpoints.Timeout(), c.store.AutoSavePath())
 }
 
 // syncProxyState reconciles everything the toolbar label depends on. A proxy
@@ -1405,6 +1428,12 @@ func (c *Controller) syncProxyState() bool {
 	if key := c.kernelStateSignature(); key != c.lastKernelState {
 		c.lastKernelState = key
 		c.updateKernelState()
+		// The auto-save toggle lives in a dynamically built context menu.
+		// Rebuild it so an out-of-band Store change cannot leave the wrong
+		// label until the user happens to open the menu again.
+		if c.ex != nil {
+			c.buildContextMenu()
+		}
 		changed = true
 	}
 	return changed
@@ -1704,7 +1733,7 @@ func (c *Controller) updateStatus() {
 	if c.rangeFilterActive() {
 		extra += "  ·  范围"
 	}
-	if c.autoSaveOn {
+	if c.autoSaveEnabled() {
 		extra += "  ·  自动保存"
 	}
 	// Unknown tags in frameHTML degrade to empty boxes. Keep the finding on

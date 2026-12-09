@@ -228,7 +228,8 @@ func TestKernelSettingsRealFrame(t *testing.T) {
 	buttons := map[string]*widget.Button{
 		"restoreJSON": c.ex.restoreJSONBtn, "restoreHAR": c.ex.restoreHARBtn,
 		"mitm": c.ex.mitmBtn, "mitmHosts": c.ex.mitmHostsBtn,
-		"annotate": c.ex.annotateBtn,
+		"annotate": c.ex.annotateBtn, "flushSave": c.ex.flushSaveBtn,
+		"caPEM": c.ex.caPEMBtn,
 	}
 	for name, btn := range buttons {
 		b := env.tree.Get(btn.ElementID()).Layout().Bounds
@@ -272,5 +273,81 @@ func TestKernelSettingsRealFrame(t *testing.T) {
 	}
 	if err := imagecapture.SavePNG(img2, "/tmp/proxyware_kernel_editor.png"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// FlushAutoSave and CACertPEM were kernel-only helpers with no production
+// consumer. The stats-view buttons must reach them for real.
+func TestFlushSaveAndCAPEMButtonsReachKernel(t *testing.T) {
+	c, store, dir := kernelSettingsController(t)
+	c.setView("stats")
+	c.SetSessionFile(filepath.Join(dir, "sessions.json"))
+	store.Add(&localcapture.Record{Method: "GET", Host: "a.example.com", Status: "200"})
+	// Without auto-save the action must explain itself instead of succeeding.
+	clickButton(t, c, c.ex.flushSaveBtn.ElementID())
+	if msg := waitMessage(t, c); !strings.Contains(msg, "请先开启自动保存") {
+		t.Fatalf("flush without auto-save said %q", msg)
+	}
+	clickMenuItem(t, c, "开启自动保存")
+	_ = waitMessage(t, c)
+	before := store.AutoSaveWrites()
+	clickButton(t, c, c.ex.flushSaveBtn.ElementID())
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if store.AutoSaveWrites() > before {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if store.AutoSaveWrites() <= before {
+		t.Fatal("FlushAutoSave was not called by the button")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sessions.json")); err != nil {
+		t.Fatalf("flushed file is missing: %v", err)
+	}
+	if msg := lastMessage(c); !strings.Contains(msg, "已立即保存") {
+		t.Fatalf("flush feedback = %q", msg)
+	}
+
+	clickButton(t, c, c.ex.caPEMBtn.ElementID())
+	if msg := lastMessage(c); !strings.Contains(msg, "请先开启 HTTPS 解密") {
+		t.Fatalf("CA PEM without MITM said %q", msg)
+	}
+	if err := c.proxy.EnableMITM(c.caDir); err != nil {
+		t.Fatal(err)
+	}
+	clickButton(t, c, c.ex.caPEMBtn.ElementID())
+	if !strings.HasPrefix(c.ex.caPEMBtn.Content(), "复制 CA") {
+		t.Fatal("button label changed unexpectedly")
+	}
+	// No clipboard platform in the test harness, so copyText falls back to a
+	// message carrying a shortened preview of the PEM.
+	if msg := lastMessage(c); !strings.Contains(msg, "BEGIN CERTIFICATE") {
+		t.Fatalf("CA PEM did not reach copyText: %q", msg)
+	}
+}
+
+// The status line and menu label read the kernel's auto-save state; a change
+// made directly on the Store must be visible without ToggleAutoSave.
+func TestAutoSaveStateComesFromKernelOnly(t *testing.T) {
+	c, store, dir := kernelSettingsController(t)
+	c.SetSessionFile(filepath.Join(dir, "sessions.json"))
+	if err := store.EnableAutoSave(c.SessionFile()); err != nil {
+		t.Fatal(err)
+	}
+	c.Layout(c.tree, nil, 1280, 800)
+	if !strings.Contains(c.statusText.Text(), "自动保存") {
+		t.Fatalf("status line missed kernel auto-save: %q", c.statusText.Text())
+	}
+	if !menuHasLabel(c, "关闭自动保存") {
+		t.Fatal("menu label missed kernel auto-save")
+	}
+	store.DisableAutoSave()
+	c.Layout(c.tree, nil, 1280, 800)
+	if strings.Contains(c.statusText.Text(), "自动保存") {
+		t.Fatalf("status line kept stale auto-save: %q", c.statusText.Text())
+	}
+	if !menuHasLabel(c, "开启自动保存") {
+		t.Fatal("menu label kept stale auto-save")
 	}
 }

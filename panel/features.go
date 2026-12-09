@@ -41,6 +41,8 @@ type extras struct {
 	mitmBtn          *widget.Button
 	mitmHostsBtn     *widget.Button
 	annotateBtn      *widget.Button
+	flushSaveBtn     *widget.Button
+	caPEMBtn         *widget.Button
 	kernelStateText  *widget.Text
 	kernelStateText2 *widget.Text
 	kernelEditor     *widget.TextArea
@@ -170,6 +172,10 @@ func (c *Controller) initExtras(parent appendable) {
 	e.mitmHostsBtn.OnClick(func() { c.openKernelEditor("mitm-hosts") })
 	e.annotateBtn = widget.NewButton(tree, "编辑备注", cfg)
 	e.annotateBtn.OnClick(func() { c.openKernelEditor("annotate") })
+	e.flushSaveBtn = widget.NewButton(tree, "立即保存", cfg)
+	e.flushSaveBtn.OnClick(c.RunFlushAutoSave)
+	e.caPEMBtn = widget.NewButton(tree, "复制 CA", cfg)
+	e.caPEMBtn.OnClick(c.CopyCAPEM)
 	e.kernelStateText = widget.NewText(tree, "", cfg)
 	e.kernelStateText.SetFontSize(12)
 	e.kernelStateText.SetColor(textMuted)
@@ -310,7 +316,8 @@ func (c *Controller) initExtras(parent appendable) {
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
-		e.annotateBtn, e.kernelStateText, e.kernelStateText2, e.kernelEditor,
+		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn,
+		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
@@ -482,7 +489,7 @@ func (c *Controller) buildContextMenu() {
 	item("导出 HAR（全部）", func() { c.RunExportHAR() })
 	item("导入会话 JSON", func() { c.RunImportJSON() })
 	autoLabel := "开启自动保存"
-	if c.autoSaveOn {
+	if c.autoSaveEnabled() {
 		autoLabel = "关闭自动保存"
 	}
 	item(autoLabel, func() { c.ToggleAutoSave() })
@@ -800,7 +807,8 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
-		e.annotateBtn, e.kernelStateText, e.kernelStateText2, e.kernelEditor, e.kernelEditorInfo,
+		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn,
+		e.kernelStateText, e.kernelStateText2, e.kernelEditor, e.kernelEditorInfo,
 		e.kernelSave, e.kernelCancel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
@@ -833,10 +841,13 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.annotateBtn, dx, row2+38, 112, 30)
 		c.set(e.kernelStateText, dx+120, row2+38, dw-120, 24)
 		c.set(e.kernelStateText2, dx, row2+66, dw, 24)
+		c.set(e.flushSaveBtn, dx, row2+94, 112, 30)
+		c.set(e.caPEMBtn, dx+120, row2+94, 112, 30)
 		if c.kernelEditorMode != "" {
 			// The compact JSON editor replaces the lower action rows so the
 			// same rectangle can host both kernel edit surfaces.
-			hide(e.annotateBtn, e.kernelStateText, e.kernelStateText2)
+			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn,
+				e.kernelStateText, e.kernelStateText2)
 			editorY := row2 + 38
 			c.set(e.kernelEditorInfo, dx, editorY, dw, 22)
 			c.set(e.kernelEditor, dx, editorY+28, dw, detailY+detailH-38-(editorY+28)-38)

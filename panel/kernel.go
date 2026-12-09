@@ -5,8 +5,38 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kasuganosora/ui/widget"
+
 	"proxyware/capture"
 )
+
+// syncRowSelection keeps a Table's index-based highlight aligned with the
+// stable kernel ID the controller selected. applySelection() marks the tree
+// dirty on every call, so skip it when the highlight is already correct.
+func syncRowSelection(table *widget.Table, idx int) {
+	want := []int{}
+	if idx >= 0 {
+		want = append(want, idx)
+	}
+	got := table.SelectedRows()
+	same := len(got) == len(want)
+	if same {
+		for i := range got {
+			if got[i] != want[i] {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		return
+	}
+	if idx >= 0 {
+		table.SetSelectedRows(want)
+	} else {
+		table.ClearSelection()
+	}
+}
 
 // kernelDiagnostics appends the protocol-level information introduced by
 // MITM, rules, breakpoints and WebSocket capture to the plain-text inspector.
@@ -221,6 +251,23 @@ func (c *Controller) refreshKernelViews() {
 			rows = append(rows, []string{shorten(r.Name, 12), string(r.Kind), state, shorten(match, 24)})
 		}
 		e.rulesTable.SetRows(rows)
+		// e.ruleSelected is a stable rule ID while the Table highlights a row
+		// index. Re-resolve it after every kernel list change: removing or
+		// reordering a rule otherwise leaves the highlight on a different
+		// rule (or nowhere) while the buttons still act on the old ID.
+		idx := -1
+		if e.ruleSelected != "" {
+			for i, id := range e.ruleIDs {
+				if id == e.ruleSelected {
+					idx = i
+					break
+				}
+			}
+		}
+		if idx < 0 {
+			e.ruleSelected = ""
+		}
+		syncRowSelection(e.rulesTable, idx)
 		e.rulesInfo.SetText(fmt.Sprintf("规则 %d 条 · 启用 %d · 点击行后切换", len(rules), enabled))
 	case "paused":
 		pending := c.proxy.Breakpoints.PendingList()
@@ -240,8 +287,9 @@ func (c *Controller) refreshKernelViews() {
 				e.pausedEditor.SetValue("")
 				e.pausedEditorOriginal = ""
 				e.pausedEditorKey = ""
-				e.pausedSelected = ""
 			}
+			e.pausedSelected = ""
+			syncRowSelection(e.pausedTable, -1)
 			return
 		}
 		// Select the first still-pending exchange; never overwrite an editor
@@ -262,6 +310,14 @@ func (c *Controller) refreshKernelViews() {
 				}
 			}
 		}
+		idx := -1
+		for i, id := range e.pausedIDs {
+			if id == selected {
+				idx = i
+				break
+			}
+		}
+		syncRowSelection(e.pausedTable, idx)
 		e.pausedInfo.SetText(fmt.Sprintf("暂停 %d 个 · 选中 %s · 编辑后放行或丢弃",
 			len(pending), shorten(selected, 14)))
 	}
