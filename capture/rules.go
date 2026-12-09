@@ -267,8 +267,13 @@ func (s *RuleSet) Upsert(r Rule) (Rule, error) {
 	if !found {
 		s.rules = append(s.rules, r)
 	}
+	// Persist while still holding the write lock. Saving afterwards lets a
+	// concurrent Remove/SetEnabled/Upsert write a newer file that this older
+	// snapshot then overwrites: memory stays correct, but a restart resurrects
+	// rules the GUI had already deleted.
+	err := s.saveLocked()
 	s.mu.Unlock()
-	if err := s.Save(); err != nil {
+	if err != nil {
 		return Rule{}, err
 	}
 	return r, nil
