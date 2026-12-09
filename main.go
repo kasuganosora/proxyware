@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,11 @@ func main() {
 	importHAR := flag.String("import-har", "", "启动时导入 HAR 1.2 文件")
 	reportCSV := flag.String("report-csv", "", "配合 -check：导出 CSV 会话表")
 	reportMD := flag.String("report-md", "", "配合 -check：导出 Markdown 抓包报告")
+	checkFilter := flag.String("filter", "", "配合 -check：按结构化查询筛选会话（如 status:4 host:api）")
+	checkDiff := flag.String("diff", "", "配合 -check：打印两个会话 #ID 的结构化差异（如 1,2）")
+	checkDelete := flag.String("delete-matching", "", "配合 -check：按结构化查询删除会话")
+	checkFlush := flag.Bool("flush-autosave", false, "配合 -check：立即写出自动保存快照")
+	caPEM := flag.String("ca-pem", "", "把本地 CA 证书 PEM 写入该文件（需 -mitm）")
 
 	// TLS interception is opt-in: it requires the operator to trust a local
 	// CA, which is a privileged decision rather than a default behaviour.
@@ -137,6 +143,18 @@ func main() {
 	}
 	// Serving a PAC file is read-only and harmless, so it is always on.
 	proxy.EnablePAC(sysCfg)
+	if *caPEM != "" {
+		ca := proxy.CA()
+		if ca == nil {
+			fmt.Fprintln(os.Stderr, "错误：-ca-pem 需要 -mitm 先生成/加载本地 CA")
+			os.Exit(1)
+		}
+		if err := os.WriteFile(*caPEM, ca.CACertPEM(), 0600); err != nil {
+			fmt.Fprintf(os.Stderr, "写入 CA 证书失败：%v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("CA 证书已写入 %s\n", *caPEM)
+	}
 	if *applySystem {
 		fmt.Print(capture.SystemProxyGuide(sysCfg))
 		if err := capture.ApplySystemProxy(sysCfg); err != nil {
@@ -150,6 +168,8 @@ func main() {
 		os.Exit(runCheck(store, proxy, replayOptions{
 			ID: *replayID, Method: *replayMethod, URL: *replayURL, Body: *replayBody,
 			ReportCSV: *reportCSV, ReportMD: *reportMD,
+			Filter: *checkFilter, Diff: *checkDiff,
+			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
 		}))
 	}
 
@@ -387,6 +407,12 @@ type replayOptions struct {
 	Body      string
 	ReportCSV string
 	ReportMD  string
+	// Headless session queries: the same kernel APIs the GUI uses, exposed to
+	// scripts and CI without a windowing backend.
+	Filter         string
+	Diff           string
+	DeleteMatching string
+	FlushAutoSave  bool
 }
 
 func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) int {
@@ -413,6 +439,16 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 			len(records), minRecords)
 		return 1
 	}
+	if opts.Filter != "" {
+		if code := printFilteredSessions(records, opts.Filter); code != 0 {
+			return code
+		}
+	}
+	if opts.Diff != "" {
+		if code := printSessionDiff(store, opts.Diff); code != 0 {
+			return code
+		}
+	}
 	if opts.ID > 0 {
 		if err := replayFromCLI(store, proxy, opts); err != nil {
 			fmt.Fprintf(os.Stderr, "回放 #%d 失败：%v\n", opts.ID, err)
@@ -433,6 +469,67 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 		}
 		fmt.Printf("已导出报告：%s\n", opts.ReportMD)
 	}
+	if opts.DeleteMatching != "" {
+		n := store.DeleteMatching(capture.ParseFilter(opts.DeleteMatching))
+		fmt.Printf("按 %q 删除了 %d 条会话（剩余 %d）\n", opts.DeleteMatching, n, store.Len())
+	}
+	if opts.FlushAutoSave {
+		if err := store.FlushAutoSave(); err != nil {
+			fmt.Fprintf(os.Stderr, "立即保存失败：%v\n", err)
+			return 1
+		}
+		fmt.Printf("自动保存已写出：%s（累计 %d 次）\n",
+			store.AutoSavePath(), store.AutoSaveWrites())
+	}
+	return 0
+}
+
+// printFilteredSessions uses FilterRecords for the result set and checks every
+// row against Record.Matches: the two query entry points must never disagree.
+func printFilteredSessions(records []capture.Record, query string) int {
+	matched := capture.FilterRecords(records, query)
+	fmt.Printf("筛选 %q 命中 %d / %d 条：\n", query, len(matched), len(records))
+	for i := range matched {
+		r := &matched[i]
+		if !r.Matches(query) {
+			fmt.Fprintf(os.Stderr, "错误：FilterRecords 与 Record.Matches 对 #%d 的判断不一致\n", r.ID)
+			return 1
+		}
+		fmt.Printf("  #%-2d %-7s %-42s %-10s %-9s %s\n",
+			r.ID, r.Method, truncate(r.Target(), 42), r.StatusLabel(),
+			r.SizeLabel(), r.DurationLabel())
+	}
+	return 0
+}
+
+// printSessionDiff renders the kernel's structural diff as plain text so a
+// headless run can compare a replay with its source session.
+func printSessionDiff(store *capture.Store, spec string) int {
+	parts := strings.Split(spec, ",")
+	if len(parts) != 2 {
+		fmt.Fprintln(os.Stderr, "错误：-diff 需要两个 #ID，格式如 1,2")
+		return 1
+	}
+	var ids [2]int
+	for i, part := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), "#")))
+		if err != nil || n <= 0 {
+			fmt.Fprintf(os.Stderr, "错误：-diff 的 #ID 无效：%q\n", part)
+			return 1
+		}
+		ids[i] = n
+	}
+	a, ok := store.Get(ids[0])
+	if !ok {
+		fmt.Fprintf(os.Stderr, "错误：找不到会话 #%d\n", ids[0])
+		return 1
+	}
+	b, ok := store.Get(ids[1])
+	if !ok {
+		fmt.Fprintf(os.Stderr, "错误：找不到会话 #%d\n", ids[1])
+		return 1
+	}
+	fmt.Print(capture.DiffText(a, b))
 	return 0
 }
 
