@@ -145,6 +145,9 @@ func (p *Proxy) Start() error {
 	p.serveMu.Lock()
 	p.serveErr = nil
 	p.serveMu.Unlock()
+	// Stop()/recordServeFailure() close the breakpoint manager to release
+	// paused handlers. A restarted listener must be able to pause again.
+	p.Breakpoints.Reopen()
 	p.running.Store(true)
 	// Capture srv locally: a later Start() overwrites p.srv, and reading the
 	// field from this goroutine would then be an unsynchronised access.

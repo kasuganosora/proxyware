@@ -345,6 +345,18 @@ func (m *BreakpointManager) Resolve(id string, action BreakAction, edit BreakEdi
 	return true
 }
 
+// Reopen makes the manager usable again after Close(). Proxy.Stop closes it
+// to unblock paused handlers, but the GUI's start/stop toggle can call Start()
+// afterwards; without Reopen every breakpoint rule would silently stop firing
+// for the rest of the process. Rules, persistence path, timeout and nextID
+// are kept so the operator's configuration and pause IDs survive a restart.
+func (m *BreakpointManager) Reopen() {
+	m.mu.Lock()
+	m.closed = false
+	m.mu.Unlock()
+	m.signal()
+}
+
 // Close releases every paused exchange. Stop() calls it so proxy shutdown
 // cannot leave HTTP handlers blocked forever.
 func (m *BreakpointManager) Close() {
