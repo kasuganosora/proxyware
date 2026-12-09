@@ -242,15 +242,23 @@ func (r *Record) Matches(query string) bool {
 
 // RequestText renders the request view (status line + headers + body).
 func (r *Record) RequestText() string {
-	return r.compose(true)
+	return r.compose(true, nil)
 }
 
 // ResponseText renders the response view (status line + headers + body).
 func (r *Record) ResponseText() string {
-	return r.compose(false)
+	return r.compose(false, nil)
 }
 
-func (r *Record) compose(request bool) string {
+// ResponseTextWithBody renders the response view using a full body read back
+// from the spool file instead of the capped in-memory preview. The GUI gets
+// the same status line / header / encoding layout in both modes, so the JSON
+// highlighter's body-start offset stays valid.
+func (r *Record) ResponseTextWithBody(full []byte) string {
+	return r.compose(false, full)
+}
+
+func (r *Record) compose(request bool, full []byte) string {
 	var b strings.Builder
 	if request {
 		if r.Tunnel {
@@ -292,6 +300,21 @@ func (r *Record) compose(request bool) string {
 		fmt.Fprintf(&b, "# %s（Hex 视图仍为原始字节）\n", label)
 	}
 	b.WriteString("\n")
+	if full != nil {
+		// A spooled full body replaces both the readable text and the
+		// "[truncated]" marker; showing that marker on complete bytes would
+		// tell the operator the inspector is still capped.
+		text, enc := displayBody(full, r.RespHeaders)
+		if strings.HasPrefix(enc, "unsupported:") {
+			text = sanitizeBody(full)
+		}
+		if text == "" {
+			b.WriteString("(empty body)")
+		} else {
+			b.WriteString(text)
+		}
+		return b.String()
+	}
 	body := r.readableBody(false)
 	if body == "" {
 		b.WriteString("(empty body)")

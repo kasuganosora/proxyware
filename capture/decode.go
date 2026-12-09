@@ -149,6 +149,12 @@ func (r *Record) DisplayBody(request bool) (string, string) {
 	} else {
 		raw, headers = r.RespRaw, r.RespHeaders
 	}
+	return displayBody(raw, headers)
+}
+
+// displayBody is shared by the capped preview and by a full body read back
+// from a spool file, so both text paths decode and pretty-print identically.
+func displayBody(raw []byte, headers []Header) (string, string) {
 	text, enc := DecodeBody(raw, headers)
 	if IsJSONBody(text, BodyContentType(headers)) {
 		text = PrettyJSON(text)

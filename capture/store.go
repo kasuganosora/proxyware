@@ -2,8 +2,6 @@ package capture
 
 import (
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -214,14 +212,7 @@ func (s *Store) SetSpoolDir(dir string) {
 // removeSpooledBodyLocked deletes a session's full-body file. It must be
 // called with s.mu held, and only for records that are actually being evicted.
 func (s *Store) removeSpooledBodyLocked(r *Record) {
-	if r == nil || r.BodyPath == "" || s.spoolDir == "" {
-		return
-	}
-	if filepath.Clean(filepath.Dir(r.BodyPath)) != filepath.Clean(s.spoolDir) {
-		return
-	}
-	name := filepath.Base(r.BodyPath)
-	if !strings.HasPrefix(name, "proxyware-body-") || !strings.HasSuffix(name, ".bin") {
+	if r == nil || !spoolPathAllowed(s.spoolDir, r.BodyPath) {
 		return
 	}
 	_ = os.Remove(r.BodyPath)

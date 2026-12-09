@@ -1,9 +1,12 @@
 package capture
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 // SetSpoolDir enables full-body capture for responses whose in-memory
@@ -54,14 +57,61 @@ func (e *exchange) streamTo(w io.Writer, src io.Reader, p *Proxy) (int64, error)
 	return n, copyErr
 }
 
-// ReadBodyFromSpool returns the full body bytes when a spool file exists.
-func (r *Record) ReadBodyFromSpool() ([]byte, bool) {
-	if r.BodyPath == "" {
-		return nil, false
+// spoolPathAllowed is the single definition of "a body file this proxy owns".
+// BodyPath is exported in session JSON and can therefore be hand-edited to any
+// absolute path; both deletion and reading must apply the exact same guard so
+// a consumer can never reach outside the configured spool directory.
+func spoolPathAllowed(dir, path string) bool {
+	if dir == "" || path == "" {
+		return false
+	}
+	if filepath.Clean(filepath.Dir(path)) != filepath.Clean(dir) {
+		return false
+	}
+	name := filepath.Base(path)
+	return strings.HasPrefix(name, "proxyware-body-") && strings.HasSuffix(name, ".bin")
+}
+
+// MaxSpoolBodyRead bounds how much a GUI inspector may pull into memory in one
+// go. The proxy itself never buffers a full body; the on-demand reader is the
+// only allocation of that size, so an explicit ceiling keeps it predictable.
+const MaxSpoolBodyRead = 64 << 20
+
+// ErrSpoolUnavailable is returned when a record has no readable spool file.
+// GUI consumers should surface it as feedback rather than showing an empty
+// inspector with no explanation.
+var ErrSpoolUnavailable = errors.New("没有可读取的完整响应体文件")
+
+// HasSpooledBody reports whether the record's full body can be read safely.
+func (s *Store) HasSpooledBody(r *Record) bool {
+	if r == nil {
+		return false
+	}
+	s.mu.RLock()
+	dir := s.spoolDir
+	s.mu.RUnlock()
+	return spoolPathAllowed(dir, r.BodyPath)
+}
+
+// SpooledBody returns the complete response body for a capped session. Unlike
+// the old unguarded Record.ReadBodyFromSpool, it validates the path against
+// the configured spool directory before touching the filesystem and bounds
+// the read, so an imported session cannot make the GUI read arbitrary files.
+func (s *Store) SpooledBody(r *Record) ([]byte, error) {
+	if !s.HasSpooledBody(r) {
+		return nil, ErrSpoolUnavailable
+	}
+	st, err := os.Stat(r.BodyPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取完整响应体失败: %w", err)
+	}
+	if st.Size() > MaxSpoolBodyRead {
+		return nil, fmt.Errorf("完整响应体 %d 字节超过查看上限 %d 字节，请直接打开落盘文件",
+			st.Size(), MaxSpoolBodyRead)
 	}
 	b, err := os.ReadFile(r.BodyPath)
 	if err != nil {
-		return nil, false
+		return nil, fmt.Errorf("读取完整响应体失败: %w", err)
 	}
-	return b, true
+	return b, nil
 }

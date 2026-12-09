@@ -213,10 +213,10 @@ func TestSpoolCapturesFullBodyForTruncatedResponse(t *testing.T) {
 	if !r.RespTrunc || r.BodyPath == "" {
 		t.Fatalf("truncated response was not spooled: %+v", r)
 	}
-	spooled, ok := r.ReadBodyFromSpool()
-	if !ok || !bytes.Equal(spooled, payload) {
-		t.Errorf("spool file does not contain the full body: ok=%v len=%d want=%d",
-			ok, len(spooled), len(payload))
+	spooled, err := store.SpooledBody(&r)
+	if err != nil || !bytes.Equal(spooled, payload) {
+		t.Errorf("spool file does not contain the full body: err=%v len=%d want=%d",
+			err, len(spooled), len(payload))
 	}
 	if r.RespSize != len(payload) {
 		t.Errorf("RespSize=%d want=%d", r.RespSize, len(payload))
