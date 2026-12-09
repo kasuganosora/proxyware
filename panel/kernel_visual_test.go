@@ -112,6 +112,7 @@ func renderKernelFrame(t *testing.T, view, path string) {
 			{"rulesInfo", c.ex.rulesInfo},
 			{"rulesTable", c.ex.rulesTable},
 			{"ruleToggle", c.ex.ruleToggle},
+			{"ruleDelete", c.ex.ruleDelete},
 		}
 	} else {
 		checks = []struct {
@@ -129,6 +130,19 @@ func renderKernelFrame(t *testing.T, view, path string) {
 		b := env.tree.Get(item.w.ElementID()).Layout().Bounds
 		if b.Width <= 0 || b.Height <= 0 {
 			t.Errorf("%s view: %s has empty bounds %.0fx%.0f", view, item.name, b.Width, b.Height)
+		}
+	}
+	if view == "rules" {
+		table := env.tree.Get(c.ex.rulesTable.ElementID()).Layout().Bounds
+		toggle := env.tree.Get(c.ex.ruleToggle.ElementID()).Layout().Bounds
+		del := env.tree.Get(c.ex.ruleDelete.ElementID()).Layout().Bounds
+		if del.X < toggle.X+toggle.Width {
+			t.Errorf("rules buttons overlap: toggle %.0f..%.0f, delete at %.0f",
+				toggle.X, toggle.X+toggle.Width, del.X)
+		}
+		if del.X+del.Width > table.X+table.Width {
+			t.Errorf("delete button overflows the detail column: %.0f..%.0f vs %.0f..%.0f",
+				del.X, del.X+del.Width, table.X, table.X+table.Width)
 		}
 	}
 	if view == "paused" {
