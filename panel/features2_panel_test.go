@@ -316,6 +316,13 @@ func renderViewFrame(t *testing.T, view, query, path string, showMenu bool) {
 		c.buildContextMenu()
 		x, y := c.clampMenuPosition(300, 240)
 		c.ex.ctxMenu.Show(x, y)
+		if !menuHasLabel(c, "屏蔽此路径") {
+			t.Error("menu lost the 屏蔽此路径 entry")
+		}
+		rect := c.ex.ctxMenu.MenuRect()
+		if y+rect.Height > float32(env.height)-8 {
+			t.Errorf("menu with the extra entry is clipped: y=%.0f height=%.0f", y, rect.Height)
+		}
 	}
 	env.renderFrames(root, 3)
 
