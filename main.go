@@ -53,6 +53,8 @@ func main() {
 	insecureUpstream := flag.Bool("insecure-upstream", false, "跳过上游 TLS 证书校验（自签源站）")
 	rulesFile := flag.String("rules", "", "规则 JSON 文件路径（启用持久化）")
 	breakpointsFile := flag.String("breakpoints", "", "断点规则 JSON 文件路径")
+	breakTimeout := flag.Duration("breakpoint-timeout", 30*time.Second,
+		"暂停请求等待放行的最长时间，超时自动放行")
 	spoolDir := flag.String("spool-dir", "", "把超过预览上限的完整响应体落盘到该目录")
 
 	headless := flag.Bool("headless", false, "无图形界面：仅启动代理并等待 Ctrl+C（跨平台可用）")
@@ -112,6 +114,7 @@ func main() {
 		InsecureUpstream: *insecureUpstream,
 		RulesFile:        *rulesFile,
 		BreakpointsFile:  *breakpointsFile,
+		BreakTimeout:     *breakTimeout,
 		SpoolDir:         *spoolDir,
 		MITM:             *mitm,
 		CADir:            *caDir,
@@ -265,6 +268,7 @@ type proxyOptions struct {
 	InsecureUpstream bool
 	RulesFile        string
 	BreakpointsFile  string
+	BreakTimeout     time.Duration
 	SpoolDir         string
 	MITM             bool
 	CADir            string
@@ -287,6 +291,11 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 		if err := p.Breakpoints.SetPath(o.BreakpointsFile); err != nil {
 			return fmt.Errorf("加载断点失败: %w", err)
 		}
+	}
+	// Zero means "caller did not specify", so the kernel default (30s) stays.
+	// SetTimeout itself normalises non-positive values back to that default.
+	if o.BreakTimeout > 0 {
+		p.Breakpoints.SetTimeout(o.BreakTimeout)
 	}
 	if o.SpoolDir != "" {
 		if err := p.SetSpoolDir(o.SpoolDir); err != nil {

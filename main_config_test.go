@@ -87,6 +87,7 @@ func TestConfigureProxyWiresEveryKernelFeature(t *testing.T) {
 		InsecureUpstream: true,
 		RulesFile:        rulesPath,
 		BreakpointsFile:  bpPath,
+		BreakTimeout:     90 * time.Second,
 		SpoolDir:         spool,
 		MITM:             true,
 		CADir:            caDir,
@@ -109,6 +110,9 @@ func TestConfigureProxyWiresEveryKernelFeature(t *testing.T) {
 	}
 	if len(p.Breakpoints.List()) != 1 {
 		t.Errorf("breakpoints not loaded: %+v", p.Breakpoints.List())
+	}
+	if got := p.Breakpoints.Timeout(); got != 90*time.Second {
+		t.Errorf("breakpoint timeout = %v, want 90s (kernel flag was not wired)", got)
 	}
 	if info, err := os.Stat(spool); err != nil || !info.IsDir() {
 		t.Errorf("spool dir was not created by configureProxy: %v", err)

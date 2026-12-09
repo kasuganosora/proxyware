@@ -2,6 +2,8 @@
 proxyware-sessions.json
 proxyware-sessions.har
 proxyware-selected.sh
+proxyware-sessions.csv
+proxyware-report.md
 
 # Local build output. `make cross` writes ~140MB of binaries into dist/.
 /proxyware

@@ -31,6 +31,8 @@ const (
 	DefaultSessionFile = "proxyware-sessions.json"
 	DefaultHARFile     = "proxyware-sessions.har"
 	DefaultCurlFile    = "proxyware-selected.sh"
+	DefaultCSVFile     = "proxyware-sessions.csv"
+	DefaultReportFile  = "proxyware-report.md"
 )
 
 var (
@@ -118,11 +120,18 @@ type Controller struct {
 	edited    map[string][]byte
 	loadedKey string
 
+	// spoolBodies caches full response bodies read on demand from the kernel's
+	// body-spool files, keyed by the stable record ID. Only an explicit GUI
+	// action fills it, so no frame ever re-reads a large file.
+	spoolBodies map[int][]byte
+
 	// File actions from the second-layer capture API. The paths are fields so
 	// a test can point them at a temp dir instead of the working directory.
 	sessionFile string
 	harFile     string
 	curlFile    string
+	csvFile     string
+	reportFile  string
 	autoSaveOn  bool
 
 	// ex owns the widgets added in features.go (tabs, context menu, toast,
@@ -198,8 +207,10 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		serveErrorFn: proxy.ServeError,
 		lastRunning:  proxy.Running(),
 		edited:       make(map[string][]byte),
+		spoolBodies:  make(map[int][]byte),
 		sessionFile:  DefaultSessionFile, harFile: DefaultHARFile,
-		curlFile:     DefaultCurlFile,
+		curlFile:     DefaultCurlFile, csvFile: DefaultCSVFile,
+		reportFile: DefaultReportFile,
 		htmlWarnings: f.warnings,
 	}
 
@@ -717,6 +728,65 @@ func (c *Controller) RunImportJSON() {
 	}()
 }
 
+// CopyProxySetup is the GUI path to the kernel's read-only setup metadata.
+// PACConfig and the CA install guide were only printed to stdout at startup,
+// which is invisible when the app is launched without a terminal; the System
+// proxy guide is copy-pasteable instructions and never executes anything.
+func (c *Controller) CopyProxySetup() {
+	var b strings.Builder
+	b.WriteString("Proxyware · 代理 " + c.proxy.ListenAddr() + "\n")
+	if cfg, ok := c.proxy.PACConfig(); ok {
+		b.WriteString("\n" + capture.SystemProxyGuide(cfg))
+	} else {
+		b.WriteString("\nPAC 未启用\n")
+	}
+	if ca := c.proxy.CA(); ca != nil {
+		b.WriteString("\n" + ca.InstallGuide())
+	} else {
+		b.WriteString("\nHTTPS 解密未启用；HTTPS 走 CONNECT 隧道透传。\n")
+	}
+	c.copyText(b.String(), "代理 / CA 信息")
+}
+
+// reportAction is the shared off-thread shape of the report buttons. Exports
+// and imports touch the disk, so they must never stall the layout frame; the
+// Store's Changed signal and the message channel bring results back.
+func (c *Controller) reportAction(prefix string, fn func() (int, error), noun string) {
+	go func() {
+		n, err := fn()
+		if err != nil {
+			c.postMessage(prefix + "失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("%s（%d 条%s）", prefix, n, noun))
+	}()
+}
+
+// RunExportCSV / RunExportMarkdown expose the two report writers that the CLI
+// -report-* flags already use, so the GUI can produce the same deliverables.
+func (c *Controller) RunExportCSV() {
+	path := c.csvFile
+	c.reportAction("已导出 CSV 到 "+path, func() (int, error) {
+		return c.store.ExportCSV(path)
+	}, "会话")
+}
+
+func (c *Controller) RunExportMarkdown() {
+	path := c.reportFile
+	c.reportAction("已导出报告到 "+path, func() (int, error) {
+		return c.store.ExportMarkdown(path)
+	}, "会话")
+}
+
+// RunImportHAR closes the loop with "导出 HAR（全部）": a HAR file produced
+// here or by another tool can be loaded back into the same session list.
+func (c *Controller) RunImportHAR() {
+	path := c.harFile
+	c.reportAction("已导入 HAR", func() (int, error) {
+		return c.store.ImportHAR(path)
+	}, "会话")
+}
+
 // ToggleAutoSave persists every subsequent capture to sessionFile. The state
 // lives on the Controller as well as the Store so the status line and the
 // context-menu label can reflect it without probing the Store on every frame.
@@ -758,6 +828,24 @@ func (c *Controller) SetSessionFile(path string) {
 func (c *Controller) SetCurlFile(path string) {
 	if strings.TrimSpace(path) != "" {
 		c.curlFile = path
+	}
+}
+
+// The report buttons share the same overridable-path pattern as the other
+// file actions so tests never write into the working tree.
+func (c *Controller) SetHARFile(path string) {
+	if strings.TrimSpace(path) != "" {
+		c.harFile = path
+	}
+}
+func (c *Controller) SetCSVFile(path string) {
+	if strings.TrimSpace(path) != "" {
+		c.csvFile = path
+	}
+}
+func (c *Controller) SetReportFile(path string) {
+	if strings.TrimSpace(path) != "" {
+		c.reportFile = path
 	}
 }
 
@@ -1008,6 +1096,21 @@ func (c *Controller) refresh() {
 	// stable record ID and resolve it again against the new snapshot.
 	prevID := c.selectedID()
 	c.records = c.store.Snapshot()
+	// A session deleted, cleared or evicted by MaxSessions also loses its
+	// spool file; drop the cached full body so the inspector cannot keep
+	// displaying bytes for a session that no longer exists.
+	if len(c.spoolBodies) > 0 {
+		live := make(map[int]bool, len(c.records))
+		for i := range c.records {
+			live[c.records[i].ID] = true
+		}
+		for id := range c.spoolBodies {
+			if !live[id] {
+				delete(c.spoolBodies, id)
+				c.loadedKey = ""
+			}
+		}
+	}
 	c.visible = c.visible[:0]
 	// The search box speaks the structured query language of capture.Filter
 	// (status:, method:, host:, body:, id:, ...). Plain text still works: it
@@ -1248,7 +1351,42 @@ func (c *Controller) currentBody(request bool) []byte {
 	if b, ok := c.edited[editKey(r.ID, side)]; ok {
 		return append([]byte(nil), b...)
 	}
+	// A spool file only ever holds the response body; when loaded it wins
+	// over the capped in-memory preview.
+	if !request {
+		if b, ok := c.spoolBodies[r.ID]; ok {
+			return append([]byte(nil), b...)
+		}
+	}
 	return r.RawBody(request)
+}
+
+// loadSpooledBody is the GUI entry point for the kernel's full-body spool.
+// Without it the kernel capability is unreachable: the inspector would show
+// only the 16K preview and print the file path as plain text.
+func (c *Controller) loadSpooledBody(id int) error {
+	rec, ok := c.store.Get(id)
+	if !ok {
+		return fmt.Errorf("找不到会话 #%d", id)
+	}
+	full, err := c.store.SpooledBody(&rec)
+	if err != nil {
+		return err
+	}
+	c.spoolBodies[id] = full
+	// The full body belongs to the response half; silently leaving the
+	// request tab selected would show unchanged request bytes and look like
+	// the action did nothing.
+	c.mode = "response"
+	c.loadedKey = ""
+	if i := c.indexOfID(id); i >= 0 {
+		c.selectRecordIndex(i)
+	} else {
+		c.updateDetail()
+	}
+	c.updateTabs()
+	c.postMessage(fmt.Sprintf("已载入 #%d 的完整响应体（%d 字节）", id, len(full)))
+	return nil
 }
 
 func (c *Controller) detailKey() string {
@@ -1270,10 +1408,16 @@ func (c *Controller) detailKey() string {
 	r := &c.records[c.selected]
 	// Protocol metadata can change without a new capture (WebSocket frames,
 	// rule hits, annotations), so it must participate in the refresh key.
-	return fmt.Sprintf("%s|%d|%s|%d|%d|%d|%s|%d|%d|%s|%s|%s|%s", base, r.ID,
+	// A loaded spool body replaces both the text and the hex data without any
+	// store notification, so its presence and size must be part of the key.
+	fullLen := 0
+	if b, ok := c.spoolBodies[r.ID]; ok {
+		fullLen = len(b)
+	}
+	return fmt.Sprintf("%s|%d|%s|%d|%d|%d|%s|%d|%d|%s|%s|%s|%s|%d", base, r.ID,
 		r.Status, len(r.ReqRaw), len(r.RespRaw), r.RespSize,
 		r.Proto, len(r.RuleHits), len(r.Frames), r.Breakpoint, r.Note,
-		r.BodyPath, strings.Join(r.Tags, ","))
+		r.BodyPath, strings.Join(r.Tags, ","), fullLen)
 }
 
 func (c *Controller) updateDetail() {
@@ -1350,10 +1494,19 @@ func (c *Controller) updateDetail() {
 	// and pretty-printed content while Hex/Replay still use the wire bytes.
 	// Keep the labels short — this line is clipped at 2x DPI on narrow panes.
 	if !request {
+		if full, ok := c.spoolBodies[r.ID]; ok {
+			metrics = append(metrics, fmt.Sprintf("完整体 %d B", len(full)))
+		}
 		if label := r.BodyEncodingLabel(false); label != "" {
 			metrics = append(metrics, shorten(label, 10))
 		}
-		if text, _ := r.DisplayBody(false); capture.IsJSONBody(text, "") {
+		displayText := ""
+		if full, ok := c.spoolBodies[r.ID]; ok {
+			displayText, _ = capture.DecodeBody(full, r.RespHeaders)
+		} else {
+			displayText, _ = r.DisplayBody(false)
+		}
+		if capture.IsJSONBody(displayText, "") {
 			metrics = append(metrics, "JSON")
 		}
 	}
@@ -1362,6 +1515,8 @@ func (c *Controller) updateDetail() {
 	var bodyText string
 	if request {
 		bodyText = r.RequestText()
+	} else if full, ok := c.spoolBodies[r.ID]; ok {
+		bodyText = r.ResponseTextWithBody(full)
 	} else {
 		bodyText = r.ResponseText()
 	}
@@ -1370,15 +1525,7 @@ func (c *Controller) updateDetail() {
 	// highlighter's body-start offset still points at the real body.
 	c.textView.SetText(bodyText + kernelDiagnostics(r, request))
 
-	raw := r.RawBody(request)
-	side := "response"
-	if request {
-		side = "request"
-	}
-	if b, ok := c.edited[editKey(r.ID, side)]; ok {
-		raw = append([]byte(nil), b...)
-	}
-	c.hexView.SetData(raw)
+	c.hexView.SetData(c.currentBody(request))
 	c.updateStatus()
 }
 

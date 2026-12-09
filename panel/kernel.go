@@ -37,6 +37,21 @@ func kernelDiagnostics(r *capture.Record, request bool) string {
 			fmt.Fprintf(&b, "断点：%s\n", r.Breakpoint)
 		}
 	}
+	// ClientAddr and ReplayOf are kernel-only provenance until this point:
+	// ReplayLabel reached the search index but neither field was visible in
+	// any inspector panel.
+	if r.ClientAddr != "" || r.ReplayOf > 0 {
+		if b.Len() == 0 {
+			b.WriteString("\n\n")
+		}
+		fmt.Fprintf(&b, "── 会话来源 ──\n")
+		if r.ClientAddr != "" {
+			fmt.Fprintf(&b, "客户端：%s\n", r.ClientAddr)
+		}
+		if r.ReplayOf > 0 {
+			fmt.Fprintf(&b, "回放来源：%s\n", r.ReplayLabel())
+		}
+	}
 	if r.Note != "" || len(r.Tags) > 0 {
 		fmt.Fprintf(&b, "备注：%s · 标签：%s\n", r.Note, strings.Join(r.Tags, ", "))
 	}

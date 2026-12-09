@@ -27,7 +27,13 @@ type extras struct {
 	diff        *widget.DiffView
 	plot        *widget.Plot
 	statsText   *widget.Text
-	hostTree    *widget.Tree
+	// Report actions live in the free lower half of the stats view. Adding
+	// them to the context menu instead would push the already-clamped popup
+	// past the status bar.
+	reportCSVBtn *widget.Button
+	reportMDBtn  *widget.Button
+	importHARBtn *widget.Button
+	hostTree     *widget.Tree
 	hostInfo    *widget.Text
 	// RangeInput draws only its track and thumbs; these labels show the
 	// current numeric window next to each slider.
@@ -132,6 +138,12 @@ func (c *Controller) initExtras(parent appendable) {
 	e.statsText = widget.NewText(tree, "", cfg)
 	e.statsText.SetFontSize(12)
 	e.statsText.SetColor(textMuted)
+	e.reportCSVBtn = widget.NewButton(tree, "导出 CSV", cfg)
+	e.reportCSVBtn.OnClick(c.RunExportCSV)
+	e.reportMDBtn = widget.NewButton(tree, "导出报告", cfg)
+	e.reportMDBtn.OnClick(c.RunExportMarkdown)
+	e.importHARBtn = widget.NewButton(tree, "导入 HAR", cfg)
+	e.importHARBtn.OnClick(c.RunImportHAR)
 	e.hostInfo = widget.NewText(tree, "", cfg)
 	e.hostInfo.SetFontSize(12)
 	e.hostInfo.SetColor(textMuted)
@@ -256,6 +268,7 @@ func (c *Controller) initExtras(parent appendable) {
 
 	e.all = []widget.Widget{
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
+		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
@@ -406,6 +419,19 @@ func (c *Controller) buildContextMenu() {
 			c.setView("hex")
 		}
 	})
+	// The kernel keeps the complete body of a capped response on disk. This
+	// is the only GUI path to it: without this entry the Text/Hex inspectors
+	// can never show more than the 16K preview.
+	menuRec, menuRecOK := c.store.Get(e.menuRecord)
+	m.AddItem(widget.ContextMenuItem{
+		Label:    "载入完整响应体",
+		Disabled: !menuRecOK || !c.store.HasSpooledBody(&menuRec),
+		OnClick: func() {
+			if err := c.loadSpooledBody(e.menuRecord); err != nil {
+				c.postMessage(err.Error())
+			}
+		},
+	})
 	m.AddDivider()
 	item("设为对比 A（左）", func() { e.diffLeft = e.menuRecord; c.setView("diff") })
 	item("设为对比 B（右）", func() { e.diffRight = e.menuRecord; c.setView("diff") })
@@ -417,6 +443,7 @@ func (c *Controller) buildContextMenu() {
 		autoLabel = "关闭自动保存"
 	}
 	item(autoLabel, func() { c.ToggleAutoSave() })
+	item("复制代理 / CA 信息", c.CopyProxySetup)
 
 	// Column visibility is a runtime view preference. The Table owns the
 	// state, so the menu reads it back instead of keeping a second copy, and
@@ -728,6 +755,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		}
 	}
 	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
+		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
 		e.breakRulesBtn,
@@ -745,6 +773,12 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	case "stats":
 		c.set(e.plot, dx, detailY, dw, detailH*0.55)
 		c.set(e.statsText, dx, detailY+detailH*0.55+8, dw, 24)
+		// Three report actions fit on one row in the free lower half; dw is
+		// ~484pt at the default window size, so 3*112 + 2*8 = 352pt fits.
+		reportY := detailY + detailH*0.55 + 8 + 32
+		c.set(e.reportCSVBtn, dx, reportY, 112, 30)
+		c.set(e.reportMDBtn, dx+120, reportY, 112, 30)
+		c.set(e.importHARBtn, dx+240, reportY, 112, 30)
 	case "hosts":
 		c.set(e.hostInfo, dx, detailY, dw, 22)
 		c.set(e.hostTree, dx, detailY+28, dw, detailH-28)
