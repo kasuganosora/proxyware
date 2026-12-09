@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -195,6 +196,18 @@ func (m *BreakpointManager) Load(path string) error {
 	}
 	m.mu.Lock()
 	m.rules = rules
+	// nextID must advance past the loaded IDs. Otherwise the first rule added
+	// after a restart gets bp-1 and Upsert silently replaces the existing
+	// bp-1 instead of appending a new breakpoint.
+	maxID := 0
+	for _, r := range rules {
+		if n, err := strconv.Atoi(strings.TrimPrefix(r.ID, "bp-")); err == nil && n > maxID {
+			maxID = n
+		}
+	}
+	if maxID > m.nextID {
+		m.nextID = maxID
+	}
 	m.mu.Unlock()
 	m.signal()
 	return nil

@@ -199,3 +199,51 @@ func TestBreakEditorCancelAndViewSwitch(t *testing.T) {
 		t.Error("leaving the paused view left the breakpoint editor open")
 	}
 }
+
+// After a restart the editor's "add a rule" operation must append, not
+// silently replace the first loaded breakpoint (Upsert allocates from nextID).
+func TestBreakEditorAddAfterReloadKeepsExistingRules(t *testing.T) {
+	path := t.TempDir() + "/breakpoints.json"
+	seed := localcapture.NewBreakpointManager()
+	if err := seed.SetPath(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"原有 A", "原有 B"} {
+		if _, err := seed.Upsert(localcapture.BreakpointRule{
+			Name: name, Enabled: true, Phase: localcapture.BreakRequest,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := newKernelController(t)
+	if err := c.proxy.Breakpoints.SetPath(path); err != nil {
+		t.Fatal(err)
+	}
+	openBreakEditorFor(t, c)
+	var doc []localcapture.BreakpointRule
+	if err := json.Unmarshal([]byte(c.ex.ruleEditor.Value()), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc = append(doc, localcapture.BreakpointRule{
+		Name: "新增", Enabled: true, Phase: localcapture.BreakResponse,
+	})
+	c.ex.ruleEditor.SetValue(breakDocsJSON(t, doc))
+	clickButton(t, c, c.ex.ruleSave.ElementID())
+	got := c.proxy.Breakpoints.List()
+	if len(got) != 3 {
+		t.Fatalf("rules = %+v, want 3", got)
+	}
+	seen := map[string]bool{}
+	for i, r := range got {
+		if seen[r.ID] {
+			t.Errorf("duplicate ID %q", r.ID)
+		}
+		seen[r.ID] = true
+		if i < 2 && r.Name != ([]string{"原有 A", "原有 B"})[i] {
+			t.Errorf("rule %d was overwritten: %+v", i, r)
+		}
+	}
+	if got[2].Name != "新增" {
+		t.Errorf("new rule = %+v", got[2])
+	}
+}
