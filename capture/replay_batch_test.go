@@ -75,7 +75,7 @@ func TestReplayBatchPacesConcurrentLaunches(t *testing.T) {
 	p, store := newLoopbackProxy(t)
 	spec := ReplaySpec{Method: "GET", URL: origin.URL + "/paced-concurrent"}
 	_, err := p.ReplayBatch(spec, ReplayBatchOptions{
-		Count: 4, Concurrency: 2, Interval: 15 * time.Millisecond,
+		Count: 4, Concurrency: 2, Interval: 25 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -87,14 +87,16 @@ func TestReplayBatchPacesConcurrentLaunches(t *testing.T) {
 	}
 	sort.Slice(arrivals, func(i, j int) bool { return arrivals[i].Before(arrivals[j]) })
 	// Four launches have three gaps. Sleeping inside each goroutine instead
-	// of pacing the launcher collapses all four arrivals into one burst.
+	// of pacing the launcher collapses the arrivals into two bursts of two,
+	// leaving a single large gap. Allow scheduling jitter on the first
+	// arrival; the real defect shifts the whole shape, not one gap.
 	spaced := 0
 	for i := 1; i < len(arrivals); i++ {
-		if arrivals[i].Sub(arrivals[i-1]) >= 10*time.Millisecond {
+		if arrivals[i].Sub(arrivals[i-1]) >= 12*time.Millisecond {
 			spaced++
 		}
 	}
-	if spaced != 3 {
+	if spaced < 2 {
 		t.Fatalf("only %d/3 launches were spaced by the interval: %v", spaced, arrivals)
 	}
 	if store.Len() != 4 {

@@ -507,3 +507,32 @@ func applyResponseEdit(resp *http.Response, edit BreakEdit) {
 		resp.TransferEncoding = nil
 	}
 }
+
+// Replace installs a whole validated breakpoint list. Like Load it rebuilds
+// nextID from the supplied IDs, and it signals the GUI so the paused view
+// reflects the new set immediately.
+func (m *BreakpointManager) Replace(rules []BreakpointRule) error {
+	out := append([]BreakpointRule(nil), rules...)
+	maxID := 0
+	for i := range out {
+		if err := out[i].Validate(); err != nil {
+			return fmt.Errorf("第 %d 条断点无效: %w", i+1, err)
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(out[i].ID, "bp-")); err == nil && n > maxID {
+			maxID = n
+		}
+	}
+	m.mu.Lock()
+	prev, prevNext := m.rules, m.nextID
+	m.rules = out
+	if maxID > m.nextID {
+		m.nextID = maxID
+	}
+	err := m.saveLocked()
+	if err != nil {
+		m.rules, m.nextID = prev, prevNext
+	}
+	m.mu.Unlock()
+	m.signal()
+	return err
+}

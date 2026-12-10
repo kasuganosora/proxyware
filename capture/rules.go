@@ -228,9 +228,7 @@ func (s *RuleSet) Save() error {
 	out := make([]Rule, len(s.rules))
 	for i := range s.rules {
 		r := s.rules[i]
-		r.SetHeaders = cloneStringMap(r.SetHeaders)
-		r.DelHeaders = append([]string(nil), r.DelHeaders...)
-		out[i] = r
+		out[i] = cloneRule(r)
 	}
 	s.mu.RUnlock()
 	if path == "" {
@@ -249,15 +247,24 @@ func (s *RuleSet) Save() error {
 	return nil
 }
 
+// cloneRule detaches every reference-typed field. RuleSet is read by proxy
+// goroutines while the GUI edits rules, so a shared map would be a data race
+// and a silent cross-rule mutation.
+func cloneRule(r Rule) Rule {
+	r.SetHeaders = cloneStringMap(r.SetHeaders)
+	r.SetRespHeaders = cloneStringMap(r.SetRespHeaders)
+	r.DelHeaders = append([]string(nil), r.DelHeaders...)
+	r.DelRespHeaders = append([]string(nil), r.DelRespHeaders...)
+	return r
+}
+
 func (s *RuleSet) List() []Rule {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]Rule, len(s.rules))
 	for i := range s.rules {
 		r := s.rules[i]
-		r.SetHeaders = cloneStringMap(r.SetHeaders)
-		r.DelHeaders = append([]string(nil), r.DelHeaders...)
-		out[i] = r
+		out[i] = cloneRule(r)
 	}
 	return out
 }
@@ -270,6 +277,7 @@ func (s *RuleSet) Upsert(r Rule) (Rule, error) {
 	if err := r.Validate(); err != nil {
 		return Rule{}, err
 	}
+	r = cloneRule(r)
 	s.mu.Lock()
 	if r.ID == "" {
 		s.nextID++
@@ -331,6 +339,13 @@ func (s *RuleSet) saveLocked() error {
 	}
 	data, err := json.MarshalIndent(s.rules, "", "  ")
 	if err != nil {
+		return err
+	}
+	// BreakpointManager.saveLocked already does this. Without it, a -rules
+	// path (or a preset imported into one) inside a not-yet-created config
+	// directory makes every Upsert/Replace fail with "no such file or
+	// directory" after the in-memory rule was already installed.
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
 	return atomicWriteFile(path, append(data, '\n'), 0644)
@@ -480,4 +495,37 @@ func cloneStringMap(m map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// Replace installs a whole validated rule list, rebuilding nextID from the
+// supplied IDs so a later Upsert cannot overwrite an imported rule. It is the
+// bulk counterpart of Upsert/Remove and is used by configuration presets.
+func (s *RuleSet) Replace(rules []Rule) error {
+	out := make([]Rule, len(rules))
+	maxID := 0
+	for i := range rules {
+		r := cloneRule(rules[i])
+		if err := r.Validate(); err != nil {
+			return fmt.Errorf("第 %d 条规则无效: %w", i+1, err)
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(r.ID, "rule-")); err == nil && n > maxID {
+			maxID = n
+		}
+		out[i] = r
+	}
+	s.mu.Lock()
+	prev, prevNext := s.rules, s.nextID
+	s.rules = out
+	if maxID > s.nextID {
+		s.nextID = maxID
+	}
+	err := s.saveLocked()
+	if err != nil {
+		// Durability is part of Replace's contract: returning an error while
+		// leaving the new list in memory would make ApplyConfig's rollback
+		// and the next restart disagree about the live rules.
+		s.rules, s.nextID = prev, prevNext
+	}
+	s.mu.Unlock()
+	return err
 }

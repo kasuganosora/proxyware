@@ -1,8 +1,10 @@
 package capture
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +27,61 @@ const (
 )
 
 func (t Throttle) Enabled() bool { return t.Latency > 0 || t.BytesPerSecond > 0 }
+
+// Presets are hand-written JSON, so a time.Duration's default nanosecond
+// integer and Go-field keys ("Latency") are both wrong for this surface.
+// latency_ms is the documented spelling; the old Go-field spelling is still
+// accepted so presets exported before this fix stay loadable.
+func (t Throttle) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		LatencyMS      int64 `json:"latency_ms,omitempty"`
+		BytesPerSecond int   `json:"bytes_per_second,omitempty"`
+	}{t.Latency.Milliseconds(), t.BytesPerSecond})
+}
+
+func (t *Throttle) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	allowed := map[string]bool{
+		"latency_ms": true, "bytes_per_second": true,
+		"Latency": true, "BytesPerSecond": true,
+	}
+	var unknown []string
+	for k := range raw {
+		if !allowed[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return fmt.Errorf("节流配置存在未知字段 %v（请用 latency_ms / bytes_per_second）", unknown)
+	}
+	var doc struct {
+		LatencyMS      int64 `json:"latency_ms"`
+		BytesPerSecond int   `json:"bytes_per_second"`
+		LegacyLatency  int64 `json:"Latency"`
+		LegacyRate     int   `json:"BytesPerSecond"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	ms, rate := doc.LatencyMS, doc.BytesPerSecond
+	// Legacy files stored time.Duration nanoseconds under "Latency".
+	if _, ok := raw["latency_ms"]; !ok {
+		ms = doc.LegacyLatency / int64(time.Millisecond)
+	}
+	if _, ok := raw["bytes_per_second"]; !ok {
+		rate = doc.LegacyRate
+	}
+	next := Throttle{Latency: time.Duration(ms) * time.Millisecond, BytesPerSecond: rate}
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	*t = next
+	return nil
+}
 
 // String is a stable signature for GUI state polling, not a display label.
 func (t Throttle) String() string {
