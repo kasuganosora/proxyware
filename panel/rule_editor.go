@@ -20,7 +20,10 @@ const ruleEditorTemplate = `{
   "body": "blocked by Proxyware"
 }`
 
-const ruleEditorHint = "规则 JSON · block / rewrite / map-local / map-remote"
+// The text shaper measures glyph advances in physical pixels at 2x DPI, so
+// the effective width is about half the 484pt inspector column. A hint that
+// listed every field name was clipped mid-word in the real Metal frame.
+const ruleEditorHint = "规则 JSON · 支持响应重写"
 
 // parseRuleDocument is deliberately strict: Rule.Validate rejects kinds and
 // parameters that would otherwise create a rule that looks active but never

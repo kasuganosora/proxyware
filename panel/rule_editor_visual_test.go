@@ -76,6 +76,17 @@ func TestRuleEditorRealFrame(t *testing.T) {
 			t.Errorf("%s overflows the detail column", name)
 		}
 	}
+	// At 2x DPI the shaper measures glyph advances in physical pixels while
+	// Text passes its logical width as maxWidth, so the effective room is
+	// half the bounds. A hint that listed all response-rewrite field names
+	// was clipped mid-word in the real frame.
+	if env.cfg.TextRenderer != nil {
+		info := env.tree.Get(c.ex.ruleEditorInfo.ElementID()).Layout().Bounds
+		want := env.cfg.TextRenderer.MeasureText(c.ex.ruleEditorInfo.Text(), 12)
+		if want > info.Width/2 {
+			t.Errorf("rule editor hint needs %.0fpx but only %.0fpx is usable", want, info.Width/2)
+		}
+	}
 	save := env.tree.Get(c.ex.ruleSave.ElementID()).Layout().Bounds
 	cancel := env.tree.Get(c.ex.ruleCancel.ElementID()).Layout().Bounds
 	if cancel.X < save.X+save.Width {
