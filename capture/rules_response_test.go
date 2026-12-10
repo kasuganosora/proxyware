@@ -37,12 +37,12 @@ func TestApplyResponseRewritesHeadersStatusAndBody(t *testing.T) {
 	resp := &http.Response{
 		StatusCode: 200, Status: "200 OK",
 		Header: http.Header{
-			"X-Old":            []string{"keep?"},
-			"Content-Type":     []string{"text/plain"},
+			"X-Old":             []string{"keep?"},
+			"Content-Type":      []string{"text/plain"},
 			"Transfer-Encoding": []string{"chunked"},
 		},
-		Body:            io.NopCloser(strings.NewReader("the original upstream body")),
-		ContentLength:   -1,
+		Body:             io.NopCloser(strings.NewReader("the original upstream body")),
+		ContentLength:    -1,
 		TransferEncoding: []string{"chunked"},
 	}
 	req, _ := http.NewRequest("GET", "http://api.example.com/x", nil)
@@ -93,7 +93,7 @@ func TestApplyResponseDoesNotDoubleCountRequestRules(t *testing.T) {
 	// Rule hits from both phases must appear once each on a real capture.
 	if _, err := set.Upsert(Rule{
 		Name: "rewrite-both", Enabled: true, Kind: RuleRewrite,
-		SetHeaders:    map[string]string{"X-Test": "2"},
+		SetHeaders:     map[string]string{"X-Test": "2"},
 		SetRespHeaders: map[string]string{"X-Response": "yes"},
 	}); err != nil {
 		t.Fatal(err)

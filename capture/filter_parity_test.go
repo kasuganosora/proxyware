@@ -12,7 +12,7 @@ func filterParitySessions() []Record {
 		{ID: 1, Method: "GET", Host: "api.example.com", Path: "/json", Status: "200",
 			Scheme: "http", Proto: "HTTP/1.1", Source: "proxy",
 			RespHeaders: []Header{{Key: "Content-Type", Value: "application/json; charset=utf-8"}},
-			Note: "重点排查", Tags: []string{"重点", "retry"}},
+			Note:        "重点排查", Tags: []string{"重点", "retry"}},
 		{ID: 2, Method: "GET", Host: "api.example.com", Path: "/html", Status: "200",
 			Scheme: "https", Proto: "HTTP/2.0", Source: "proxy", MITM: true,
 			RespHeaders: []Header{{Key: "Content-Type", Value: "text/html"}},

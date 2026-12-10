@@ -101,7 +101,6 @@ func TestTagFilterButtonLayoutAndHiding(t *testing.T) {
 	}
 }
 
-
 // The inspector must show the same MIME/protocol values the structured
 // filter keys match, otherwise the filter bar and detail pane disagree.
 func TestDiagnosticsShowFilterableMetadata(t *testing.T) {
