@@ -45,7 +45,7 @@ func main() {
 	filterPreset := flag.String("filter-preset", "", "配合 -check：按配置集里的筛选预设名称筛选会话")
 	pinID := flag.Int("pin", 0, "配合 -check：置顶指定 #ID，清空 / 裁剪时保留")
 	unpinID := flag.Int("unpin", 0, "配合 -check：取消指定 #ID 的置顶")
-	importConfig := flag.String("import-config", "", "启动时加载配置集（规则/断点/解密范围/节流/工具）")
+	importConfig := flag.String("import-config", "", "启动时加载配置集（规则/断点/解密范围/节流/工具/上游代理）")
 	exportConfig := flag.String("export-config", "", "把当前配置集导出为 JSON 文件")
 	noCaching := flag.Bool("no-caching", false, "网络工具：移除条件请求与缓存头，强制不缓存")
 	blockCookies := flag.Bool("block-cookies", false, "网络工具：移除请求 Cookie 与响应 Set-Cookie")
@@ -77,6 +77,9 @@ func main() {
 	mitmHosts := flag.String("mitm-hosts", "", "仅解密这些主机（逗号分隔，空表示全部）")
 	mitmBypass := flag.String("mitm-bypass", "", "始终透传这些主机（逗号分隔）")
 	insecureUpstream := flag.Bool("insecure-upstream", false, "跳过上游 TLS 证书校验（自签源站）")
+	upstreamURL := flag.String("upstream", "", "设置上游 / 外部代理（http://、https://、socks5://user:pass@host:port）")
+	upstreamBypass := flag.String("upstream-bypass", "", "配合 -upstream：绕过上游直连的主机（逗号分隔，支持 *.example.com）")
+	proxyStatus := flag.Bool("proxy-status", false, "配合 -check：打印代理工作状态（监听、上游链路、可达性、PAC）")
 	rulesFile := flag.String("rules", "", "规则 JSON 文件路径（启用持久化）")
 	breakpointsFile := flag.String("breakpoints", "", "断点规则 JSON 文件路径")
 	breakTimeout := flag.Duration("breakpoint-timeout", 30*time.Second,
@@ -160,6 +163,8 @@ func main() {
 	}
 	if err := configureProxy(proxy, proxyOptions{
 		InsecureUpstream: *insecureUpstream,
+		UpstreamURL:      *upstreamURL,
+		UpstreamBypass:   *upstreamBypass,
 		RulesFile:        *rulesFile,
 		BreakpointsFile:  *breakpointsFile,
 		BreakTimeout:     *breakTimeout,
@@ -231,13 +236,18 @@ func main() {
 			Filter: *checkFilter, Diff: *checkDiff,
 			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
 			Timing:  *checkTiming,
-			Snippet: *snippetLang, SnippetID: *snippetID,
+			Snippet: *snippetLang, SnippetID: *snippetID, ShowProxyStatus: *proxyStatus,
 		}))
 	}
 
 	if *headless {
-		fmt.Printf("Proxyware 无界面模式，代理监听 %s\nPAC：%s\n按 Ctrl+C 退出\n",
-			proxy.ListenAddr(), sysCfg.PACURL)
+		up := proxy.Upstream()
+		chain := up.Kind()
+		if addr := up.ShortURL(); addr != "" {
+			chain += " " + addr
+		}
+		fmt.Printf("Proxyware 无界面模式，代理监听 %s · 上游 %s\nPAC：%s\n按 Ctrl+C 退出\n",
+			proxy.ListenAddr(), chain, sysCfg.PACURL)
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, os.Interrupt)
 		// A listener can die without any input. Poll the recorded Serve()
@@ -352,14 +362,18 @@ func parseBackend(name string) (ui.BackendType, error) {
 // Keeping it separate makes every new kernel feature testable without a GUI.
 type proxyOptions struct {
 	InsecureUpstream bool
-	RulesFile        string
-	BreakpointsFile  string
-	BreakTimeout     time.Duration
-	SpoolDir         string
-	MITM             bool
-	CADir            string
-	MITMHosts        string
-	MITMBypass       string
+	// UpstreamURL / UpstreamBypass configure an external proxy chain. An
+	// empty URL leaves whatever -import-config installed untouched.
+	UpstreamURL     string
+	UpstreamBypass  string
+	RulesFile       string
+	BreakpointsFile string
+	BreakTimeout    time.Duration
+	SpoolDir        string
+	MITM            bool
+	CADir           string
+	MITMHosts       string
+	MITMBypass      string
 	// One-click network tools, applied to both halves of every exchange.
 	NoCaching    bool
 	BlockCookies bool
@@ -374,6 +388,15 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 	if o.InsecureUpstream {
 		if err := p.SetInsecureUpstream(true); err != nil {
 			return err
+		}
+	}
+	if o.UpstreamURL != "" {
+		if err := p.SetUpstream(capture.UpstreamConfig{
+			Enabled: true,
+			URL:     o.UpstreamURL,
+			Bypass:  splitList(o.UpstreamBypass),
+		}); err != nil {
+			return fmt.Errorf("设置上游代理失败: %w", err)
 		}
 	}
 	if o.RulesFile != "" {
@@ -518,16 +541,45 @@ type replayOptions struct {
 	ReportMD       string
 	// Headless session queries: the same kernel APIs the GUI uses, exposed to
 	// scripts and CI without a windowing backend.
-	Filter         string
-	Diff           string
-	DeleteMatching string
-	FlushAutoSave  bool
-	Timing         bool
-	Snippet        string
-	SnippetID      int
+	Filter          string
+	Diff            string
+	DeleteMatching  string
+	FlushAutoSave   bool
+	Timing          bool
+	Snippet         string
+	SnippetID       int
+	ShowProxyStatus bool
+}
+
+// printProxyStatus is the headless counterpart of the GUI's working-status
+// row. ProbeUpstream is bounded to 2s, so -proxy-status never hangs a CI job.
+func printProxyStatus(p *capture.Proxy) {
+	_ = p.ProbeUpstream()
+	s := p.Status()
+	fmt.Printf("代理状态：%s · %s\n", s.StateLabel(), s.Addr)
+	upstream := s.Upstream.Kind()
+	if addr := s.Upstream.ShortURL(); addr != "" {
+		upstream += " " + addr
+	}
+	// The probe only checks TCP reachability; say so explicitly so a
+	// reachable-but-misconfigured chain is not read as fully verified.
+	fmt.Printf("上游链路：%s · %s（TCP 探测）\n", upstream, s.UpstreamState)
+	if s.UpstreamError != "" {
+		fmt.Printf("上游异常：%s\n", s.UpstreamError)
+	}
+	if n := len(s.Upstream.Bypass); n > 0 {
+		fmt.Printf("上游绕过：%d 个主机\n", n)
+	}
+	fmt.Printf("PAC 服务：%s\n", map[bool]string{true: "已开启", false: "未开启"}[s.PAC])
+	if s.ServeError != "" {
+		fmt.Printf("监听异常：%s\n", s.ServeError)
+	}
 }
 
 func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) int {
+	if opts.ShowProxyStatus {
+		printProxyStatus(proxy)
+	}
 	if err := proxy.SelfTest(); err != nil {
 		fmt.Fprintf(os.Stderr, "自测失败：%v\n", err)
 		return 1

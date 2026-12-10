@@ -116,8 +116,9 @@ func (s ReplaySpec) Validate() error {
 }
 
 // ReplayCustom sends an arbitrary specified request and records it as a new
-// session. p.transport has Proxy:nil, so the hop goes straight to the origin
-// and does not re-enter the capture pipeline (which would duplicate sessions).
+// session. Without an external proxy the hop goes straight to the origin and
+// does not re-enter the capture pipeline (which would duplicate sessions);
+// with -upstream configured the same request travels through that chain.
 // HTTPS specs are allowed: this is our own outbound TLS request, not an
 // interception of someone else's CONNECT tunnel.
 func (p *Proxy) ReplayCustom(spec ReplaySpec) (int, error) {

@@ -57,6 +57,9 @@ type ProxyConfig struct {
 	NoCaching    bool             `json:"no_caching,omitempty"`
 	BlockCookies bool             `json:"block_cookies,omitempty"`
 	Filters      []FilterPreset   `json:"filters,omitempty"`
+	// Upstream is the external proxy chain. A nil pointer means "unset", so
+	// loading a v1 preset never clears a chain configured by -upstream.
+	Upstream *UpstreamConfig `json:"upstream,omitempty"`
 }
 
 // filterPresetState is guarded separately from the other proxy settings:
@@ -112,7 +115,7 @@ func (p *Proxy) FilterPreset(name string) (string, bool) {
 // Config returns a detached snapshot of the live configuration.
 func (p *Proxy) Config() ProxyConfig {
 	allow, bypass := p.MITMHosts()
-	return ProxyConfig{
+	cfg := ProxyConfig{
 		Version:      ConfigVersion,
 		Rules:        p.Rules.List(),
 		Breakpoints:  p.Breakpoints.List(),
@@ -123,6 +126,9 @@ func (p *Proxy) Config() ProxyConfig {
 		BlockCookies: p.BlockCookies(),
 		Filters:      p.FilterPresets(),
 	}
+	up := p.Upstream()
+	cfg.Upstream = &up
+	return cfg
 }
 
 // ApplyConfig validates the whole document before touching any live state,
@@ -148,6 +154,11 @@ func (p *Proxy) ApplyConfig(cfg ProxyConfig) error {
 	if err := validateFilterPresets(cfg.Filters); err != nil {
 		return fmt.Errorf("配置集筛选预设无效: %w", err)
 	}
+	if cfg.Upstream != nil {
+		if err := cfg.Upstream.Validate(); err != nil {
+			return fmt.Errorf("配置集上游代理无效: %w", err)
+		}
+	}
 	return p.applyConfigValidated(cfg, p.Config())
 }
 
@@ -168,6 +179,11 @@ func (p *Proxy) applyConfigValidated(cfg, prev ProxyConfig) error {
 	}
 	p.SetTools(cfg.NoCaching, cfg.BlockCookies)
 	_ = p.SetFilterPresets(cfg.Filters) // already validated by ApplyConfig
+	if cfg.Upstream != nil {
+		if err := p.SetUpstream(*cfg.Upstream); err != nil {
+			return fmt.Errorf("配置集上游代理写入失败: %w", p.restoreConfig(prev, err))
+		}
+	}
 	return nil
 }
 
@@ -181,6 +197,9 @@ func (p *Proxy) restoreConfig(prev ProxyConfig, cause error) error {
 	_ = p.SetThrottle(prev.Throttle)
 	p.SetTools(prev.NoCaching, prev.BlockCookies)
 	_ = p.SetFilterPresets(prev.Filters)
+	if prev.Upstream != nil {
+		_ = p.SetUpstream(*prev.Upstream)
+	}
 	return cause
 }
 

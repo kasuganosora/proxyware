@@ -53,6 +53,9 @@ type extras struct {
 	pinBtn          *widget.Button
 	pinnedFilterBtn *widget.Button
 	filterPresetBtn *widget.Button
+	// External proxy chain: a JSON settings editor plus a working-status row.
+	upstreamBtn    *widget.Button
+	proxyStateText *widget.Text
 	// One-click network tools share the JSON kernel editor.
 	toolsBtn *widget.Button
 	// Configuration presets: one JSON editor for the whole ProxyConfig, plus
@@ -227,6 +230,8 @@ func (c *Controller) initExtras(parent appendable) {
 	e.pinnedFilterBtn.OnClick(func() { c.setQuery("is:pinned") })
 	e.filterPresetBtn = widget.NewButton(tree, "筛选预设", cfg)
 	e.filterPresetBtn.OnClick(c.CycleFilterPreset)
+	e.upstreamBtn = widget.NewButton(tree, "代理设置", cfg)
+	e.upstreamBtn.OnClick(func() { c.openKernelEditor("upstream") })
 	e.toolsBtn = widget.NewButton(tree, "网络工具", cfg)
 	e.toolsBtn.OnClick(func() { c.openKernelEditor("tools") })
 	e.configBtn = widget.NewButton(tree, "配置集", cfg)
@@ -241,6 +246,9 @@ func (c *Controller) initExtras(parent appendable) {
 	e.kernelStateText2 = widget.NewText(tree, "", cfg)
 	e.kernelStateText2.SetFontSize(12)
 	e.kernelStateText2.SetColor(textMuted)
+	e.proxyStateText = widget.NewText(tree, "", cfg)
+	e.proxyStateText.SetFontSize(12)
+	e.proxyStateText.SetColor(textMuted)
 	e.findInput = widget.NewInput(tree, cfg)
 	e.findInput.SetPlaceholder("查找")
 	e.findInput.OnChange(func(v string) { c.runFind(v) })
@@ -410,7 +418,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 		e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
-		e.filterPresetBtn,
+		e.filterPresetBtn, e.upstreamBtn, e.proxyStateText,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
@@ -973,7 +981,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 		e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
-		e.filterPresetBtn,
+		e.filterPresetBtn, e.upstreamBtn, e.proxyStateText,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.waterfall, e.waterfallInfo,
 		e.findInput, e.findNext, e.findPrev, e.findClear, e.findInfo,
@@ -1003,12 +1011,12 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	case "diff":
 		c.set(e.diff, dx, detailY, dw, detailH)
 	case "stats":
-		// 0.45 leaves room for a fifth action row (pins) below the config
-		// buttons without pushing anything past the inspector bottom.
-		c.set(e.plot, dx, detailY, dw, detailH*0.45)
-		c.set(e.statsText, dx, detailY+detailH*0.45+8, dw, 24)
+		// 0.40 leaves room for five action rows plus one working-status
+		// line below them without pushing anything past the inspector bottom.
+		c.set(e.plot, dx, detailY, dw, detailH*0.40)
+		c.set(e.statsText, dx, detailY+detailH*0.40+8, dw, 24)
 		// Four 112pt buttons plus 8pt gaps fit the ~484pt detail column.
-		reportY := detailY + detailH*0.45 + 8 + 32
+		reportY := detailY + detailH*0.40 + 8 + 32
 		c.set(e.reportCSVBtn, dx, reportY, 112, 30)
 		c.set(e.reportMDBtn, dx+120, reportY, 112, 30)
 		c.set(e.importHARBtn, dx+240, reportY, 112, 30)
@@ -1032,12 +1040,14 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.pinBtn, dx, row2+170, 112, 30)
 		c.set(e.pinnedFilterBtn, dx+120, row2+170, 112, 30)
 		c.set(e.filterPresetBtn, dx+240, row2+170, 112, 30)
+		c.set(e.upstreamBtn, dx+360, row2+170, 112, 30)
+		c.set(e.proxyStateText, dx, row2+208, dw, 24)
 		if c.kernelEditorMode != "" {
 			// The compact JSON editor replaces the lower action rows so the
 			// same rectangle can host both kernel edit surfaces.
 			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 				e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
-				e.filterPresetBtn,
+				e.filterPresetBtn, e.upstreamBtn, e.proxyStateText,
 				e.kernelStateText, e.kernelStateText2)
 			editorY := row2 + 38
 			c.set(e.kernelEditorInfo, dx, editorY, dw, 22)

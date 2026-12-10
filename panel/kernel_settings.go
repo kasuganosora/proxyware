@@ -28,10 +28,20 @@ type toolsDoc struct {
 	BlockCookies bool `json:"block_cookies"`
 }
 
+// upstreamDoc is the editor's shape, deliberately without omitempty: the
+// kernel config uses omitempty for portable exports, but an empty form would
+// leave the operator with "{}" and no fields to fill in.
+type upstreamDoc struct {
+	Enabled bool     `json:"enabled"`
+	URL     string   `json:"url"`
+	Bypass  []string `json:"bypass"`
+}
+
 const (
 	mitmHostsHint = `{"allow":["*.example.com"],"bypass":["bank.*"]}`
 	annotateHint  = `{"note":"重点排查","tags":["重点","retry"]} · 作用于当前选中会话`
 	toolsHint     = `{"no_caching":true,"block_cookies":true} · 作用于后续所有会话`
+	upstreamHint  = `{"enabled":true,"url":"http://host:8080","bypass":[]}`
 	// The info caption has a ~242pt budget at 2x DPI; a field list here was
 	// clipped in the real frame, so keep it to the action's meaning.
 	configHint = `配置集 JSON · 保存后整体生效`
@@ -56,6 +66,10 @@ func (c *Controller) openKernelEditor(mode string) {
 	case "config":
 		doc = c.proxy.Config()
 		e.kernelEditorInfo.SetText(configHint)
+	case "upstream":
+		up := c.proxy.Upstream()
+		doc = upstreamDoc{Enabled: up.Enabled, URL: up.URL, Bypass: up.Bypass}
+		e.kernelEditorInfo.SetText("上游代理 · 支持 http/socks5")
 	case "annotate":
 		r, ok := c.store.Get(c.selectedID())
 		if !ok {
@@ -122,6 +136,19 @@ func (c *Controller) saveKernelEditor() {
 		}
 		c.postMessage(fmt.Sprintf("配置集已生效：规则 %d · 断点 %d · 节流 %s",
 			len(doc.Rules), len(doc.Breakpoints), throttlePresetLabel(c.proxy.Throttle())))
+	case "upstream":
+		var doc capture.UpstreamConfig
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			c.postMessage("上游代理 JSON 有误：" + err.Error())
+			return
+		}
+		if err := c.proxy.SetUpstream(doc); err != nil {
+			c.postMessage("上游代理未生效：" + err.Error())
+			return
+		}
+		c.probeUpstreamInBackground()
+		c.postMessage(fmt.Sprintf("上游代理：%s %s · 绕过 %d",
+			doc.Kind(), c.proxy.Upstream().ShortURL(), len(c.proxy.Upstream().Bypass)))
 	case "annotate":
 		var doc annotationDoc
 		if err := json.Unmarshal([]byte(text), &doc); err != nil {
@@ -218,6 +245,50 @@ func (c *Controller) updateKernelState() {
 		throttlePresetLabel(c.proxy.Throttle()), tools))
 	if e.throttleBtn != nil {
 		e.throttleBtn.SetContent("节流：" + throttlePresetLabel(c.proxy.Throttle()))
+	}
+	c.updateProxyStatusText()
+}
+
+// probeUpstreamInBackground checks the chain off the GUI thread. The result
+// is recorded in the kernel and picked up by kernelStateSignature on a later
+// frame, so no widget is ever written from a goroutine.
+func (c *Controller) probeUpstreamInBackground() {
+	go func() {
+		if err := c.proxy.ProbeUpstream(); err != nil {
+			c.postMessage("上游不可达：" + shorten(err.Error(), 18))
+			return
+		}
+		if c.proxy.Upstream().Enabled {
+			c.postMessage("上游代理可达")
+		}
+	}()
+}
+
+// updateProxyStatusText renders the external chain's working state: kind,
+// last TCP liveness probe and bypass count. Listener state/address are shown
+// by the toolbar and bottom status line; this row has only ~242pt at 2x DPI.
+func (c *Controller) updateProxyStatusText() {
+	e := c.ex
+	if e == nil || e.proxyStateText == nil {
+		return
+	}
+	s := c.proxy.Status()
+	chain := s.Upstream.Kind()
+	if s.Upstream.Enabled {
+		chain += " " + s.UpstreamState
+	}
+	// Listener state and address already occupy the toolbar and the bottom
+	// status line; this row adds the chain's live state. It has a ~242pt
+	// budget at 2x DPI, so avoid repeating them a third time.
+	text := fmt.Sprintf("上游 %s · 绕 %d", chain, len(s.Upstream.Bypass))
+	if s.ServeError != "" {
+		text = "已断开 · " + text
+	}
+	e.proxyStateText.SetText(text)
+	if s.ServeError != "" || s.UpstreamState == "不可达" {
+		e.proxyStateText.SetColor(redClr)
+	} else {
+		e.proxyStateText.SetColor(textMuted)
 	}
 }
 
@@ -368,6 +439,8 @@ func (c *Controller) kernelEditorHint() string {
 		return toolsHint
 	case "config":
 		return configHint
+	case "upstream":
+		return upstreamHint
 	default:
 		return ""
 	}

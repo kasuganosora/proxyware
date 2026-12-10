@@ -190,6 +190,7 @@ var boundaryContract = []string{
 	"Config", "ProxyConfig", "ApplyConfig", "ExportConfig", "ImportConfig",
 	"ExportJSONIDs", "SetPinned", "PinnedCount",
 	"FilterPreset", "FilterPresets",
+	"UpstreamConfig", "SetUpstream", "Upstream", "ProbeUpstream", "Status",
 }
 
 func TestKernelBoundaryContractIsWiredAndTested(t *testing.T) {

@@ -1590,10 +1590,18 @@ func (c *Controller) kernelStateSignature() string {
 		presets.WriteString(p.Query)
 		presets.WriteByte(';')
 	}
-	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s|%s|%s|%s", c.proxy.MITMEnabled(), fp,
+	// ProxyStatus covers the listener and the external chain: an upstream set
+	// from the CLI/editor, a Serve() failure or a finished probe must refresh
+	// the working-status row even though no Store notification fires.
+	st := c.proxy.Status()
+	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%t|%s|%s|%s|%t|%s|%s|%t|%s|%d",
+		c.proxy.MITMEnabled(), fp,
 		strings.Join(allow, ","), strings.Join(bypass, ","),
 		c.proxy.SpoolDir(), c.proxy.Breakpoints.Timeout(), c.store.AutoSavePath(),
-		c.proxy.Throttle().String(), strings.Join(c.proxy.Tools(), ","), presets.String())
+		c.proxy.Throttle().String(), strings.Join(c.proxy.Tools(), ","), presets.String(),
+		st.Upstream.ShortURL(), st.Upstream.Enabled, st.UpstreamState, st.UpstreamError,
+		strings.Join(st.Upstream.Bypass, ","), st.Running, st.ServeError, st.Addr,
+		st.PAC, st.StateLabel(), len(st.Upstream.Bypass))
 }
 
 // syncProxyState reconciles everything the toolbar label depends on. A proxy
@@ -1905,49 +1913,49 @@ func (c *Controller) updateStatus() {
 		sel = fmt.Sprintf("#%d", c.records[c.selected].ID)
 	}
 	var total int
-	var sum time.Duration
 	for i := range c.records {
 		total += c.records[i].RespSize
-		sum += c.records[i].Duration
 	}
-	avg := "0 ms"
-	if len(c.records) > 0 {
-		avg = fmt.Sprintf("%.1f ms", float64(sum.Microseconds())/1000/float64(len(c.records)))
-	}
-	// Keep this short: the status line is one physical row, and a long mode
-	// label pushed the trailing message past the right edge of the window.
-	mode := "HTTPS 隧道不解密"
+	// Keep this short: the status line is one physical row. At 2x DPI the
+	// old double-spaced separators and verbose labels needed ~796px while
+	// only ~624px were usable, so the tail (and the message) were clipped.
+	mode := "隧道透传"
 	if c.proxy.MITMEnabled() {
-		mode = "HTTPS 已解密"
+		mode = "已解密"
 	}
 	extra := ""
 	if n := len(c.proxy.Rules.List()); n > 0 {
-		extra += fmt.Sprintf("  ·  规则 %d", n)
+		extra += fmt.Sprintf(" · 规则 %d", n)
 	}
 	if n := c.proxy.Breakpoints.PendingCount(); n > 0 {
-		extra += fmt.Sprintf("  ·  暂停 %d", n)
+		extra += fmt.Sprintf(" · 暂停 %d", n)
 	}
 	if c.ex != nil {
 		if n := len(c.table.SelectedRows()); n > 1 {
-			extra += fmt.Sprintf("  ·  多选 %d", n)
+			extra += fmt.Sprintf(" · 多选 %d", n)
 		}
 		if len(c.ex.hostFilters) > 0 {
-			extra += "  ·  " + c.hostFilterLabel()
+			extra += " · " + c.hostFilterLabel()
 		}
 	}
 	if c.currentFilter().IsStructured() {
-		extra += "  ·  结构化筛选"
+		extra += " · 结构化筛选"
 	}
 	if c.rangeFilterActive() {
-		extra += "  ·  范围"
+		extra += " · 范围"
 	}
 	if c.autoSaveEnabled() {
-		extra += "  ·  自动保存"
+		extra += " · 自动保存"
+	}
+	// The external chain is part of the proxy's working state too; show its
+	// kind on the always-visible status line, details live in the stats view.
+	if up := c.proxy.Upstream(); up.Enabled {
+		extra += " · 上游 " + up.Kind()
 	}
 	// Unknown tags in frameHTML degrade to empty boxes. Keep the finding on
 	// the status line for as long as it exists instead of a one-shot toast.
 	if n := len(c.htmlWarnings); n > 0 {
-		extra += fmt.Sprintf("  ·  HTML 告警 %d：<%s>", n, shorten(c.htmlWarnings[0].Tag, 12))
+		extra += fmt.Sprintf(" · HTML 告警 %d：<%s>", n, shorten(c.htmlWarnings[0].Tag, 12))
 	}
 	// An empty message used to leave a dangling separator at the end of the
 	// status line; only append it when there is something to report.
@@ -1955,15 +1963,17 @@ func (c *Controller) updateStatus() {
 	if strings.TrimSpace(c.message) != "" {
 		// The toast carries the full text; the status line only needs a short
 		// reminder that something happened.
-		tail = "  ·  " + shorten(c.message, 16)
+		tail = " · " + shorten(c.message, 16)
 	}
 	label := runLabel(c.proxy.Running())
 	if c.serveErrText != "" {
 		label = "已断开"
 	}
+	// avg lives in the stats view's metrics row; dropping it here is what
+	// lets the always-visible working-state segments fit the physical row.
 	c.statusText.SetText(fmt.Sprintf(
-		"会话 %d  ·  显示 %d  ·  选中 %s%s  ·  流量 %s  ·  平均 %s  ·  代理 %s  ·  %s  ·  %s%s",
-		len(c.records), len(c.visible), sel, extra, humanBytes(total), avg,
+		"会话 %d · 显示 %d · 选中 %s%s · 流量 %s · %s %s · %s%s",
+		len(c.records), len(c.visible), sel, extra, humanBytes(total),
 		c.proxy.ListenAddr(), label, mode, tail))
 }
 

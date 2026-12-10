@@ -109,7 +109,9 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	if !strings.Contains(host, ":") {
 		host += ":80"
 	}
-	target, err := net.DialTimeout("tcp", host, 8*time.Second)
+	// The WebSocket handshake writes directly to a socket, so it must use
+	// the same external-proxy dial as opaque CONNECT tunnels.
+	target, err := p.dialUpstream(host)
 	if err != nil {
 		p.failWebSocket(start, err, w, id)
 		return

@@ -66,6 +66,7 @@ type Proxy struct {
 
 	tools         toolState
 	filterPresets filterPresetState
+	upstream      upstreamState
 
 	pacMu sync.RWMutex
 	pac   *SystemProxyConfig
@@ -75,13 +76,16 @@ type Proxy struct {
 
 // NewProxy creates a proxy bound to addr (e.g. "127.0.0.1:8888" or ":0").
 func NewProxy(addr string, store *Store) *Proxy {
-	return &Proxy{
+	p := &Proxy{
 		Addr:        addr,
 		Store:       store,
 		Rules:       NewRuleSet(),
 		Breakpoints: NewBreakpointManager(),
 		transport: &http.Transport{
-			Proxy: nil, // never proxy our own upstream hop, avoids a loop
+			// The callback reads the live upstream state under a lock. A nil
+			// result means DIRECT, so an unconfigured proxy can never loop
+			// back into its own listener; SetUpstream rejects such a config.
+			Proxy: nil, // replaced below: needs the constructed *Proxy
 			DialContext: (&net.Dialer{
 				Timeout:   8 * time.Second,
 				KeepAlive: 30 * time.Second,
@@ -96,6 +100,10 @@ func NewProxy(addr string, store *Store) *Proxy {
 			ForceAttemptHTTP2: true,
 		},
 	}
+	// A callback (not a reassigned field) keeps runtime changes race-free:
+	// http.Transport reads Proxy concurrently with in-flight RoundTrips.
+	p.transport.Proxy = p.upstreamProxyURL
+	return p
 }
 
 // SetInsecureUpstream relaxes upstream certificate verification. It is useful
@@ -299,7 +307,9 @@ func (p *Proxy) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		dialTarget = decision.Target
 	}
 
-	target, err := net.DialTimeout("tcp", dialTarget, 8*time.Second)
+	// Opaque tunnels bypass http.Transport, so they must explicitly honour
+	// the external proxy (and its bypass list) instead of dialing directly.
+	target, err := p.dialUpstream(dialTarget)
 	if err != nil {
 		p.failTunnel(id, start, err, w)
 		return
