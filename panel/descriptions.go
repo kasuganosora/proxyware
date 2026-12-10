@@ -31,8 +31,8 @@ func (c *Controller) syncDescriptions() {
 		return
 	}
 	r := &c.records[c.selected]
-	key := fmt.Sprintf("%d|%s|%s|%s|%v|%d|%d|%s", r.ID, c.view, c.mode,
-		r.Status, r.Duration, r.RespSize, r.ReqSize, r.Host)
+	key := fmt.Sprintf("%d|%s|%s|%s|%v|%d|%d|%s|%s", r.ID, c.view, c.mode,
+		r.Status, r.Duration, r.RespSize, r.ReqSize, r.Host, timingKey(r))
 	if key == c.descKey {
 		return
 	}

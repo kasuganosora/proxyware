@@ -135,17 +135,19 @@ func isJSONIdentPart(ch rune) bool {
 // configureJSONHighlight decides whether the current inspector text carries a
 // JSON body and where that body starts. updateDetail only calls it when the
 // detail key changes, and the source-text guard makes repeated calls cheap.
-func (c *Controller) configureJSONHighlight(bodyText string) {
-	if bodyText == c.jsonSource {
+func (c *Controller) configureJSONHighlight(bodyText, diagnostics string) {
+	full := bodyText + diagnostics
+	if full == c.jsonSource {
 		return
 	}
-	c.jsonSource = bodyText
+	c.jsonSource = full
 	c.jsonHighlight = false
 	c.jsonBodyLine = 0
-	if bodyText == "" {
+	c.jsonBodyEndLine = 0
+	if full == "" {
 		return
 	}
-	lines := strings.Split(bodyText, "\n")
+	lines := strings.Split(full, "\n")
 	start := -1
 	for i, ln := range lines {
 		if strings.TrimSpace(ln) == "" {
@@ -156,17 +158,25 @@ func (c *Controller) configureJSONHighlight(bodyText string) {
 	if start < 0 || start >= len(lines) {
 		return
 	}
-	if !capture.IsJSONBody(strings.Join(lines[start:], "\n"), "") {
+	// The wire text ends with the body; kernelDiagnostics is appended after
+	// it. Without this end line the highlighter also colours the numbers in
+	// the Timeline / cookie / frame sections as if they were JSON tokens.
+	end := strings.Count(bodyText, "\n") + 1
+	if end > len(lines) {
+		end = len(lines)
+	}
+	if end <= start || !capture.IsJSONBody(strings.Join(lines[start:end], "\n"), "") {
 		return
 	}
 	c.jsonHighlight = true
 	c.jsonBodyLine = start
+	c.jsonBodyEndLine = end
 }
 
 // highlightLine is installed once as the PlainTextView highlighter. The line
 // guard is what keeps HTTP headers uncoloured.
 func (c *Controller) highlightLine(line int, text string) []widget.PlainTextSpan {
-	if !c.jsonHighlight || line < c.jsonBodyLine {
+	if !c.jsonHighlight || line < c.jsonBodyLine || line >= c.jsonBodyEndLine {
 		return nil
 	}
 	return jsonLineSpans(text)

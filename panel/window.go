@@ -171,9 +171,10 @@ type Controller struct {
 
 	// jsonHighlight is recomputed only when the inspector text changes; the
 	// highlighter callback itself runs for every visible line on every frame.
-	jsonSource    string
-	jsonHighlight bool
-	jsonBodyLine  int
+	jsonSource      string
+	jsonHighlight   bool
+	jsonBodyLine    int
+	jsonBodyEndLine int
 
 	// descKey guards the Descriptions item rebuild: updateDetail runs on every
 	// frame, but the key/value pairs only change with the selected record.
@@ -1564,10 +1565,19 @@ func (c *Controller) detailKey() string {
 	if b, ok := c.spoolBodies[r.ID]; ok {
 		fullLen = len(b)
 	}
-	return fmt.Sprintf("%s|%d|%s|%d|%d|%d|%s|%d|%d|%s|%s|%s|%s|%d", base, r.ID,
+	return fmt.Sprintf("%s|%d|%s|%d|%d|%d|%s|%d|%d|%s|%s|%s|%s|%d|%s", base, r.ID,
 		r.Status, len(r.ReqRaw), len(r.RespRaw), r.RespSize,
 		r.Proto, len(r.RuleHits), len(r.Frames), r.Breakpoint, r.Note,
-		r.BodyPath, strings.Join(r.Tags, ","), fullLen)
+		r.BodyPath, strings.Join(r.Tags, ","), fullLen, timingKey(r))
+}
+
+// timingKey keeps the inspector header and the structured panel honest when
+// the phase breakdown arrives with the completed record.
+func timingKey(r *capture.Record) string {
+	if r.Timing == nil {
+		return ""
+	}
+	return fmt.Sprintf("t%.3f|%.3f|%v", r.Timing.TTFB(), r.Timing.Receive, r.Timing.Reused)
 }
 
 func (c *Controller) updateDetail() {
@@ -1618,7 +1628,7 @@ func (c *Controller) updateDetail() {
 		c.metaText.SetText("未选中会话 · 点击左侧列表查看请求与响应")
 		c.metaText.SetColor(textMuted)
 		c.metricsText.SetText("")
-		c.configureJSONHighlight("")
+		c.configureJSONHighlight("", "")
 		c.textView.SetText("")
 		c.hexView.SetData(nil)
 		c.updateStatus()
@@ -1676,10 +1686,11 @@ func (c *Controller) updateDetail() {
 	} else {
 		bodyText = r.ResponseText()
 	}
-	c.configureJSONHighlight(bodyText)
-	// Protocol-level diagnostics are appended after the wire text so the JSON
-	// highlighter's body-start offset still points at the real body.
-	c.textView.SetText(bodyText + kernelDiagnostics(r, request))
+	diagnostics := kernelDiagnostics(r, request)
+	c.configureJSONHighlight(bodyText, diagnostics)
+	// Protocol-level diagnostics are appended after the wire text; the
+	// highlighter bounds now cover only the real JSON body.
+	c.textView.SetText(bodyText + diagnostics)
 
 	c.hexView.SetData(c.currentBody(request))
 	c.updateStatus()

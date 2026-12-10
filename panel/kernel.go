@@ -96,6 +96,20 @@ func kernelDiagnostics(r *capture.Record, request bool) string {
 	if r.BodyPath != "" {
 		fmt.Fprintf(&b, "完整响应体已落盘：%s\n", r.BodyPath)
 	}
+	if t := r.Timing; t != nil {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		} else {
+			b.WriteString("\n\n")
+		}
+		fmt.Fprintf(&b, "── 时序 (ms) ──\n")
+		if t.Reused {
+			b.WriteString("连接：复用已有连接（本次无 DNS / TCP / TLS 握手）\n")
+		}
+		fmt.Fprintf(&b, "DNS %.1f · TCP %.1f · TLS %.1f\n", t.DNS, t.Connect, t.TLS)
+		fmt.Fprintf(&b, "发送 %.1f · 等待 %.1f · 接收 %.1f\n", t.Send, t.Wait, t.Receive)
+		fmt.Fprintf(&b, "首字节 %.1f · 合计 %.1f\n", t.TTFB(), t.Total())
+	}
 	var cookies []capture.Cookie
 	if request {
 		cookies = r.RequestCookies()

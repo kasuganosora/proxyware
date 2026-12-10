@@ -154,7 +154,7 @@ func TestJSONHighlightOnlyColoursBodyLines(t *testing.T) {
 
 	// A plain-text body must leave the inspector uncoloured, otherwise header
 	// words and prose would pick up JSON colours on every frame.
-	c.configureJSONHighlight("HTTP/1.1 200 OK\n\nplain text response")
+	c.configureJSONHighlight("HTTP/1.1 200 OK\n\nplain text response", "")
 	if c.jsonHighlight {
 		t.Error("plain text body enabled JSON highlighting")
 	}
