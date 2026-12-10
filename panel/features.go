@@ -36,13 +36,19 @@ type extras struct {
 	deleteFilteredBtn *widget.Button
 	// The remaining kernel surfaces live in the stats view's free lower half:
 	// replace-import, runtime MITM, MITM host scope and annotations.
-	restoreJSONBtn   *widget.Button
-	restoreHARBtn    *widget.Button
-	mitmBtn          *widget.Button
-	mitmHostsBtn     *widget.Button
-	annotateBtn      *widget.Button
-	flushSaveBtn     *widget.Button
-	caPEMBtn         *widget.Button
+	restoreJSONBtn *widget.Button
+	restoreHARBtn  *widget.Button
+	mitmBtn        *widget.Button
+	mitmHostsBtn   *widget.Button
+	annotateBtn    *widget.Button
+	flushSaveBtn   *widget.Button
+	caPEMBtn       *widget.Button
+	// Code view: one read-oriented editor plus a language switch.
+	codeEditor       *widget.TextArea
+	codeInfo         *widget.Text
+	codeLangBtn      *widget.Button
+	copyCodeBtn      *widget.Button
+	codeLang         capture.SnippetKind
 	kernelStateText  *widget.Text
 	kernelStateText2 *widget.Text
 	kernelEditor     *widget.TextArea
@@ -120,6 +126,7 @@ func (c *Controller) initExtras(parent appendable) {
 		{Value: "hosts", Label: "主机"},
 		{Value: "rules", Label: "规则"},
 		{Value: "paused", Label: "暂停"},
+		{Value: "code", Label: "代码"},
 	}, &tabsCfg)
 	e.viewTabs.OnChange(func(v string) { c.setView(v) })
 
@@ -182,6 +189,15 @@ func (c *Controller) initExtras(parent appendable) {
 	e.kernelStateText2 = widget.NewText(tree, "", cfg)
 	e.kernelStateText2.SetFontSize(12)
 	e.kernelStateText2.SetColor(textMuted)
+	e.codeLang = capture.SnippetCurl
+	e.codeInfo = widget.NewText(tree, "", cfg)
+	e.codeInfo.SetFontSize(12)
+	e.codeInfo.SetColor(textMuted)
+	e.codeEditor = widget.NewTextArea(tree, cfg)
+	e.codeLangBtn = widget.NewButton(tree, "语言：cURL", cfg)
+	e.codeLangBtn.OnClick(c.CycleSnippetLanguage)
+	e.copyCodeBtn = widget.NewButton(tree, "复制代码", cfg)
+	e.copyCodeBtn.OnClick(c.CopySnippet)
 	e.kernelEditorInfo = widget.NewText(tree, "", cfg)
 	e.kernelEditorInfo.SetFontSize(12)
 	e.kernelEditorInfo.SetColor(textMuted)
@@ -319,6 +335,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
+		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
@@ -808,6 +825,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn,
+		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor, e.kernelEditorInfo,
 		e.kernelSave, e.kernelCancel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
@@ -854,6 +872,11 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 			c.set(e.kernelSave, dx, detailY+detailH-34, 96, 30)
 			c.set(e.kernelCancel, dx+104, detailY+detailH-34, 96, 30)
 		}
+	case "code":
+		c.set(e.codeInfo, dx, detailY, dw, 22)
+		c.set(e.codeLangBtn, dx, detailY+28, 128, 30)
+		c.set(e.copyCodeBtn, dx+136, detailY+28, 96, 30)
+		c.set(e.codeEditor, dx, detailY+66, dw, detailH-66)
 	case "hosts":
 		c.set(e.hostInfo, dx, detailY, dw, 22)
 		c.set(e.hostTree, dx, detailY+28, dw, detailH-28)
@@ -931,6 +954,8 @@ func (c *Controller) refreshExtras() {
 			st.ByStatus["2xx"], st.ByStatus["3xx"], st.ByStatus["4xx"],
 			st.ByStatus["5xx"], st.ByStatus["TUNNEL"]))
 		c.updateKernelState()
+	case "code":
+		c.refreshCodeView()
 	case "hosts":
 		c.rebuildHostTree()
 	case "rules", "paused":
@@ -1019,7 +1044,7 @@ func (c *Controller) showToast(msg string) {
 // place() and updateDetail() cannot disagree about which surface is active.
 func (c *Controller) extraViewsActive() bool {
 	switch c.view {
-	case "diff", "stats", "hosts", "rules", "paused":
+	case "diff", "stats", "hosts", "rules", "paused", "code":
 		return true
 	}
 	return false

@@ -1548,6 +1548,9 @@ func (c *Controller) detailKey() string {
 	// The replay header summarises the editable form, so its key must include
 	// the form values — otherwise typing a new URL or body leaves a stale
 	// summary until the next capture happens.
+	if c.view == "code" {
+		return base + "|code|" + string(c.ex.codeLang)
+	}
 	if c.view == "replay" {
 		return fmt.Sprintf("%s|replay|%d|%s|%s|%s|%s|%d", base, c.rpFromID,
 			c.rpMethod.Value(), c.rpURL.Value(), c.rpHeaders.Value(),
@@ -1594,6 +1597,9 @@ func (c *Controller) updateDetail() {
 		case "diff":
 			c.metaText.SetText(fmt.Sprintf("会话对比 · A=#%d  B=#%d", c.ex.diffLeft, c.ex.diffRight))
 			c.metricsText.SetText("在列表右键选择「设为对比 A / B」，逐行比较请求或响应")
+		case "code":
+			c.metaText.SetText(fmt.Sprintf("生成代码 · #%d", c.selectedID()))
+			c.metricsText.SetText("语言 " + c.ex.codeLang.Label() + " · 点「语言」切换 · 点「复制代码」写入剪贴板")
 		case "stats":
 			c.metaText.SetText("流量统计 · 按状态码分布")
 			c.metricsText.SetText("状态码柱状图 + 错误 / 回放 / 流量汇总")
