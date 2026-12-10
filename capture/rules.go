@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,11 +25,19 @@ const (
 
 // RuleMatch selects exchanges. Every non-empty field must match (AND).
 // Host/Path are case-insensitive substrings; a trailing "*" on Path means
-// "starts with". Method is compared case-insensitively.
+// "starts with". Method is compared case-insensitively. Headers requires the
+// named header to be present, optionally containing a value; Body matches the
+// capture preview of the request body. Regex switches Host/Path/Header/Body
+// comparisons to case-insensitive regular expressions. Negate inverts the
+// whole conjunction, which is how "everything except ..." rules are written.
 type RuleMatch struct {
-	Host   string `json:"host,omitempty"`
-	Path   string `json:"path,omitempty"`
-	Method string `json:"method,omitempty"`
+	Host    string            `json:"host,omitempty"`
+	Path    string            `json:"path,omitempty"`
+	Method  string            `json:"method,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    string            `json:"body,omitempty"`
+	Regex   bool              `json:"regex,omitempty"`
+	Negate  bool              `json:"negate,omitempty"`
 }
 
 // Rule is one declarative traffic modification. Rules are applied in list
@@ -94,6 +103,9 @@ func (r Rule) Validate() error {
 			return fmt.Errorf("请求头名称 %q 不合法", k)
 		}
 	}
+	if err := r.Match.validate(); err != nil {
+		return err
+	}
 	if r.StatusRewrite != 0 && (r.StatusRewrite < 100 || r.StatusRewrite > 599) {
 		return fmt.Errorf("重写响应状态码 %d 不在 100-599 范围内", r.StatusRewrite)
 	}
@@ -110,52 +122,114 @@ func (r Rule) Validate() error {
 	return nil
 }
 
-func (m RuleMatch) matches(req *http.Request) bool {
-	if m.Host != "" && !strings.Contains(strings.ToLower(req.Host), strings.ToLower(m.Host)) {
-		return false
+// ruleMatchInput is the transport-independent shape of a match. CONNECT has
+// no path and no body, response-side rules reuse the outbound request, and
+// the request-phase pipeline also has the body capture preview available.
+type ruleMatchInput struct {
+	host, path, method string
+	header             http.Header
+	body               []byte
+}
+
+func (m RuleMatch) empty() bool {
+	return m.Host == "" && m.Path == "" && m.Method == "" &&
+		len(m.Headers) == 0 && m.Body == ""
+}
+
+// matchRegex compiles patterns on demand and caches them. Rules are edited
+// far less often than they are matched, but a hot proxy applies them to every
+// exchange, so recompiling per request is not acceptable.
+var matchRegexCache sync.Map // string -> *matchRegexCacheEntry
+
+type matchRegexCacheEntry struct {
+	re  *regexp.Regexp
+	err error
+}
+
+func matchRegex(pattern string) (*regexp.Regexp, error) {
+	if v, ok := matchRegexCache.Load(pattern); ok {
+		e := v.(*matchRegexCacheEntry)
+		return e.re, e.err
 	}
-	if m.Method != "" && !strings.EqualFold(m.Method, req.Method) {
-		return false
+	re, err := regexp.Compile("(?i)" + pattern)
+	e := &matchRegexCacheEntry{re: re, err: err}
+	actual, _ := matchRegexCache.LoadOrStore(pattern, e)
+	entry := actual.(*matchRegexCacheEntry)
+	return entry.re, entry.err
+}
+
+// matchText compares a condition to a value; pathPrefix preserves the
+// long-standing trailing-* spelling when Regex is off.
+func (m RuleMatch) matchText(want, got string, pathPrefix bool) bool {
+	if m.Regex {
+		re, err := matchRegex(want)
+		return err == nil && re.MatchString(got)
 	}
-	if m.Path != "" {
-		p := strings.ToLower(req.URL.RequestURI())
-		w := strings.ToLower(m.Path)
-		if strings.HasSuffix(w, "*") {
-			if !strings.HasPrefix(p, strings.TrimSuffix(w, "*")) {
-				return false
+	w, g := strings.ToLower(want), strings.ToLower(got)
+	if pathPrefix {
+		return strings.HasPrefix(g, strings.TrimSuffix(w, "*"))
+	}
+	return strings.Contains(g, w)
+}
+
+func (m RuleMatch) matchesInput(in ruleMatchInput) bool {
+	// An empty match is "all exchanges"; Negate must not turn that into
+	// "no exchanges" when a rule is still being drafted in the editor.
+	if m.empty() {
+		return true
+	}
+	ok := true
+	if m.Host != "" {
+		ok = m.matchText(m.Host, in.host, false)
+	}
+	if ok && m.Path != "" {
+		ok = m.matchText(m.Path, in.path, !m.Regex && strings.HasSuffix(m.Path, "*"))
+	}
+	if ok && m.Method != "" {
+		ok = strings.EqualFold(m.Method, in.method)
+	}
+	if ok && len(m.Headers) > 0 {
+		for k, v := range m.Headers {
+			vals := in.header.Values(http.CanonicalHeaderKey(k))
+			if len(vals) == 0 {
+				ok = false
+				break
 			}
-		} else if !strings.Contains(p, w) {
-			return false
+			if v == "" {
+				continue
+			}
+			if !m.matchText(v, strings.Join(vals, "\n"), false) {
+				ok = false
+				break
+			}
 		}
 	}
-	return true
+	if ok && m.Body != "" {
+		ok = m.matchText(m.Body, string(in.body), false)
+	}
+	if m.Negate {
+		return !ok
+	}
+	return ok
+}
+
+func (m RuleMatch) matches(req *http.Request, body []byte) bool {
+	return m.matchesInput(ruleMatchInput{
+		host: req.Host, path: req.URL.RequestURI(), method: req.Method,
+		header: req.Header, body: body,
+	})
 }
 
 // matchesTunnel adapts RuleMatch to an opaque CONNECT request. Go's HTTP
 // server parses "CONNECT example.com:443 HTTP/1.1" into a URL with only Host
 // set: RequestURI() is "/" and there is no path at all. Matching Path against
 // that value would make every path rule a no-op on tunnels, so Path patterns
-// are matched against the authority instead. This is what lets a rule created
-// from a tunnel session ("屏蔽此路径", whose Path is the authority) fire.
+// are matched against the authority instead. CONNECT also carries no body,
+// so a body condition never matches here.
 func (m RuleMatch) matchesTunnel(req *http.Request) bool {
-	if m.Host != "" && !strings.Contains(strings.ToLower(req.Host), strings.ToLower(m.Host)) {
-		return false
-	}
-	if m.Method != "" && !strings.EqualFold(m.Method, req.Method) {
-		return false
-	}
-	if m.Path != "" {
-		authority := strings.ToLower(req.Host)
-		w := strings.ToLower(m.Path)
-		if strings.HasSuffix(w, "*") {
-			if !strings.HasPrefix(authority, strings.TrimSuffix(w, "*")) {
-				return false
-			}
-		} else if !strings.Contains(authority, w) {
-			return false
-		}
-	}
-	return true
+	return m.matchesInput(ruleMatchInput{
+		host: req.Host, path: req.Host, method: req.Method, header: req.Header,
+	})
 }
 
 // RuleSet is the ordered, persisted rule list. Apply runs on proxy goroutines
@@ -250,7 +324,41 @@ func (s *RuleSet) Save() error {
 // cloneRule detaches every reference-typed field. RuleSet is read by proxy
 // goroutines while the GUI edits rules, so a shared map would be a data race
 // and a silent cross-rule mutation.
+// maxMatchRegexLen keeps a hand-edited rule file from installing a huge or
+// pathological pattern that every exchange would then pay to evaluate.
+const maxMatchRegexLen = 256
+
+func (m RuleMatch) validate() error {
+	for k := range m.Headers {
+		if strings.ContainsAny(k, " \t\r\n:") || k == "" {
+			return fmt.Errorf("匹配请求头名称 %q 不合法", k)
+		}
+	}
+	if !m.Regex {
+		return nil
+	}
+	patterns := []string{m.Host, m.Path, m.Body}
+	for _, v := range m.Headers {
+		if v != "" {
+			patterns = append(patterns, v)
+		}
+	}
+	for _, p := range patterns {
+		if p == "" {
+			continue
+		}
+		if len(p) > maxMatchRegexLen {
+			return fmt.Errorf("匹配正则过长（%d > %d）", len(p), maxMatchRegexLen)
+		}
+		if _, err := matchRegex(p); err != nil {
+			return fmt.Errorf("匹配正则 %q 无效: %w", p, err)
+		}
+	}
+	return nil
+}
+
 func cloneRule(r Rule) Rule {
+	r.Match.Headers = cloneStringMap(r.Match.Headers)
 	r.SetHeaders = cloneStringMap(r.SetHeaders)
 	r.SetRespHeaders = cloneStringMap(r.SetRespHeaders)
 	r.DelHeaders = append([]string(nil), r.DelHeaders...)
@@ -355,12 +463,19 @@ func (s *RuleSet) saveLocked() error {
 // synthesised response when a short-circuiting rule fires, plus the names of
 // all rules that matched. req is mutated in place (it is already a clone).
 func (s *RuleSet) Apply(req *http.Request) (*http.Response, []string) {
+	return s.apply(req, nil)
+}
+
+// apply is the request-phase entry point used by the exchange pipeline, which
+// already holds the captured request body. Body conditions match that preview
+// (MaxBodyBytes), never a second unbounded read of the live request stream.
+func (s *RuleSet) apply(req *http.Request, body []byte) (*http.Response, []string) {
 	if s == nil {
 		return nil, nil
 	}
 	var hits []string
 	for _, r := range s.List() {
-		if !r.Enabled || !r.Match.matches(req) {
+		if !r.Enabled || !r.Match.matches(req, body) {
 			continue
 		}
 		// A rewrite rule with only response-side fields belongs to

@@ -36,7 +36,7 @@ func (s *RuleSet) ApplyResponse(req *http.Request, resp *http.Response) []string
 	var hits []string
 	for _, r := range s.List() {
 		if !r.Enabled || r.Kind != RuleRewrite || !r.hasResponseRewrite() ||
-			!r.Match.matches(req) {
+			!r.Match.matches(req, nil) {
 			continue
 		}
 		hits = append(hits, r.Name)

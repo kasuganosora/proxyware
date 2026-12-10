@@ -18,7 +18,7 @@ type featureShort struct {
 // sees the post-rule request so the operator edits what will actually be sent.
 func (p *Proxy) applyRequestFeatures(ex *exchange, out *http.Request, reqCapture []byte) *featureShort {
 	if p.Rules != nil {
-		resp, hits := p.Rules.Apply(out)
+		resp, hits := p.Rules.apply(out, reqCapture)
 		ex.ruleHits = append(ex.ruleHits, hits...)
 		if resp != nil {
 			return &featureShort{resp: resp}

@@ -15,7 +15,7 @@ const ruleEditorTemplate = `{
   "name": "新规则",
   "enabled": true,
   "kind": "block",
-  "match": { "host": "", "path": "", "method": "" },
+  "match": { "host": "", "path": "", "method": "", "headers": {}, "body": "", "regex": false, "negate": false },
   "status": 403,
   "body": "blocked by Proxyware"
 }`
