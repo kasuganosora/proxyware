@@ -521,6 +521,17 @@ func (c *Controller) setQuick(q string) {
 	c.refresh()
 }
 
+// setQuery installs a structured filter from a GUI action. Input.SetValue
+// does not emit OnChange, so the controller state must be updated explicitly
+// and the tree marked dirty together with the widget.
+func (c *Controller) setQuery(q string) {
+	c.query = q
+	c.search.SetValue(q)
+	c.scrollY = 0
+	c.table.SetScrollY(0)
+	c.refresh()
+}
+
 func (c *Controller) postMessage(msg string) {
 	select {
 	case c.messages <- msg:
@@ -1471,7 +1482,7 @@ func (c *Controller) updateTabs() {
 	case "paused":
 		c.hintText.SetText("暂停：编辑文本 → 放行 / 丢弃")
 	default:
-		c.hintText.SetText("过滤 status:4 · duration:10-500")
+		c.hintText.SetText("过滤 status:4 · tag:重点 · flag:mitm")
 	}
 }
 

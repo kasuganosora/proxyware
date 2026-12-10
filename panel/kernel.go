@@ -54,6 +54,11 @@ func kernelDiagnostics(r *capture.Record, request bool) string {
 	}
 	if proto != "HTTP/1.1" || r.MITM {
 		fmt.Fprintf(&b, "\n\n── 协议 ──\n%s%s\n", proto, mitm)
+		// The MIME type is the same value type:/mime: filters match, so the
+		// inspector and the filter bar cannot disagree about a session.
+		if ct := r.ContentTypeLabel(); ct != "" {
+			fmt.Fprintf(&b, "类型：%s\n", ct)
+		}
 	}
 	if len(r.RuleHits) > 0 || r.Breakpoint != "" {
 		if b.Len() == 0 {
