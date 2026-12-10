@@ -81,7 +81,7 @@ func TestSetupMenuItemKeepsPopupInsideWindow(t *testing.T) {
 	}
 	c.ex.ctxMenu.Show(x, y)
 	// The last item (a column toggle) must still be hittable after clamping.
-	// Dividers are 9px rather than 32px, so the offset has to be summed.
+	// Dividers are 9px rather than a full item, so the offset has to be summed.
 	items := c.ex.ctxMenu.Items()
 	idx := len(items) - 1
 	iy := y + c.cfg.SpaceXS
@@ -89,10 +89,10 @@ func TestSetupMenuItemKeepsPopupInsideWindow(t *testing.T) {
 		if it.Divider {
 			iy += 9
 		} else {
-			iy += 32
+			iy += c.ex.ctxMenu.ItemHeight()
 		}
 	}
-	iy += 16
+	iy += c.ex.ctxMenu.ItemHeight() / 2
 	ix := x + 20
 	if hit := tree.HitTest(ix, iy); hit != c.ex.ctxMenu.ElementID() {
 		t.Fatalf("last menu item not hittable after adding the setup entry: %v", hit)

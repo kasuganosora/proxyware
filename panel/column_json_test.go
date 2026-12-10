@@ -88,30 +88,31 @@ func TestColumnVisibilityMenuTogglesTable(t *testing.T) {
 		it.OnClick()
 	}
 
-	click("隐藏 大小")
+	click("隐藏 Response")
 	if c.table.IsColumnVisible(sizeColumnIndex) {
 		t.Fatal("size column still visible after hiding")
 	}
-	if n := len(c.table.VisibleColumns()); n != 6 {
-		t.Fatalf("visible columns = %d, want 6", n)
+	if n := len(c.table.VisibleColumns()); n != 12 {
+		t.Fatalf("visible columns = %d, want 12", n)
 	}
 	c.copySelectedRows()
-	if n := len(strings.Split(clip.clipboard, "\t")); n != 6 {
-		t.Errorf("clipboard has %d columns, want 6: %q", n, clip.clipboard)
+	if n := len(strings.Split(clip.clipboard, "\t")); n != 12 {
+		t.Errorf("clipboard has %d columns, want 12: %q", n, clip.clipboard)
 	}
 
-	click("显示 大小")
+	click("显示 Response")
 	if !c.table.IsColumnVisible(sizeColumnIndex) {
 		t.Fatal("size column did not come back")
 	}
 
 	// Hiding every column would leave an empty table; the last one must be
 	// protected by a disabled entry.
-	for _, title := range []string{"#", "方法", "主机", "路径", "状态", "耗时"} {
+	for _, title := range []string{"#", "URL", "Client", "Method", "Status", "Time",
+		"Duration", "Request", "SSL", "Edited", "Tools", "Comment"} {
 		click("隐藏 " + title)
 	}
 	c.buildContextMenu()
-	last, ok := find("隐藏 大小")
+	last, ok := find("隐藏 Response")
 	if !ok {
 		t.Fatal("last visible column lost its menu entry")
 	}

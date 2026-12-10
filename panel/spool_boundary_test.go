@@ -323,7 +323,7 @@ func TestSpoolMenuItemIsHittableInTheRealFrame(t *testing.T) {
 	if idx < 0 {
 		t.Fatal("spool item missing")
 	}
-	ix, iy := x+20, y+cfg.SpaceXS+float32(idx)*32+16
+	ix, iy := x+20, y+cfg.SpaceXS+float32(idx)*c.ex.ctxMenu.ItemHeight()+c.ex.ctxMenu.ItemHeight()/2
 	if hit := tree.HitTest(ix, iy); hit != c.ex.ctxMenu.ElementID() {
 		t.Fatalf("spool item not hittable: hit=%v want=%v", hit, c.ex.ctxMenu.ElementID())
 	}

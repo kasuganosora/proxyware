@@ -93,13 +93,27 @@ func TestWaterfallViewMirrorsVisibleSetAndTiming(t *testing.T) {
 	if !strings.Contains(c.ex.waterfallHeader, "130.0ms") {
 		t.Errorf("caption lost the slowest session: %q", c.ex.waterfallHeader)
 	}
-	// c.visible is newest first: #3 tunnel, #2 slow, #1 fast.
-	if got := c.ex.waterfallSpans[1]; len(got) < 3 {
+	// c.visible is ascending by # (Proxyman's default): #1 fast, #2 slow,
+	// #3 tunnel. Resolve the lines by record so an order change in the list
+	// cannot silently invalidate these assertions.
+	slowLine, tunnelLine := -1, -1
+	for i, idx := range c.visible {
+		r := &c.records[idx]
+		if r.Tunnel {
+			tunnelLine = i
+		} else if r.Timing != nil {
+			slowLine = i
+		}
+	}
+	if slowLine < 0 || tunnelLine < 0 {
+		t.Fatalf("fixture lost a traced session: slow=%d tunnel=%d", slowLine, tunnelLine)
+	}
+	if got := c.ex.waterfallSpans[slowLine]; len(got) < 3 {
 		t.Errorf("slow session has no phase-coloured runs: %+v", got)
 	}
 	// A tunnel has no trace, so it gets one neutral bar, not six fake phases.
 	// The selected line additionally carries a prefix highlight span.
-	barSpans := c.ex.waterfallSpans[0]
+	barSpans := c.ex.waterfallSpans[tunnelLine]
 	if len(barSpans) > 0 && barSpans[0].Start == 0 && barSpans[0].End == waterfallPrefix {
 		barSpans = barSpans[1:]
 	}

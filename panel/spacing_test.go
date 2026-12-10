@@ -87,13 +87,15 @@ func TestRowHeightIsCoupledToFontAndSharedWithTheLibrary(t *testing.T) {
 	c, env, root := sizeAuditController(t, 1280, 800)
 	defer env.close()
 	c.Layout(env.tree, root, 1280, 800)
-	wantTable := widget.CompactRowHeight(env.cfg, env.cfg.FontSize)
 	wantPairs := widget.CompactRowHeight(env.cfg, env.cfg.FontSizeSm)
-	if c.tableRowH != wantTable || c.rowHeight(env.cfg.FontSize) != wantTable {
-		t.Errorf("table row %.0f, want %.0f", c.tableRowH, wantTable)
+	// The session list uses Proxyman's measured 19pt compact row; the
+	// font-coupled token still drives the Key/Value inspector panels.
+	if c.tableRowH != listRowH || c.table.RowHeight() != listRowH {
+		t.Errorf("list row %.0f / library %.0f, want %.0f",
+			c.tableRowH, c.table.RowHeight(), listRowH)
 	}
-	if c.table.RowHeight() != wantTable {
-		t.Errorf("library table row %.0f, want %.0f", c.table.RowHeight(), wantTable)
+	if c.rowHeight(env.cfg.FontSize) != widget.CompactRowHeight(env.cfg, env.cfg.FontSize) {
+		t.Error("font-coupled row token drifted from the library")
 	}
 	for name, d := range map[string]*widget.Descriptions{
 		"request headers": c.frame.reqDesc, "session summary": c.frame.desc,
@@ -108,7 +110,7 @@ func TestRowHeightIsCoupledToFontAndSharedWithTheLibrary(t *testing.T) {
 	if c.frame.reqDesc.HeaderHeight() != 0 || c.frame.reqDesc.Title() != "" {
 		t.Error("Request pane repeats the tab caption as a title band")
 	}
-	if !onGrid(wantTable) || !onGrid(wantPairs) || !onGrid(descPanelH) {
+	if !onGrid(listRowH) || !onGrid(wantPairs) || !onGrid(descPanelH) {
 		t.Error("row rhythm left the 4pt grid")
 	}
 }

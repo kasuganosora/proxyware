@@ -30,6 +30,21 @@ func sortFixture(t *testing.T) *Controller {
 	return c
 }
 
+// headerCenter reconstructs the real hit target of a column from the same
+// geometry the library uses: gutter, fixed widths and one auto (URL) column.
+func headerCenter(c *Controller, col int) (x, y float32) {
+	b := c.table.Bounds()
+	w := b.Width
+	x = listColumnX(b.X, w, col)
+	cols := listColumns()
+	if cols[col].Width > 0 {
+		x += cols[col].Width / 2
+	} else {
+		x += listAutoWidth(w) / 2
+	}
+	return x, b.Y + listHeaderH/2
+}
+
 func sortVisibleIDs(c *Controller) []int {
 	out := make([]int, 0, len(c.visible))
 	for _, i := range c.visible {
@@ -114,10 +129,10 @@ func TestStatusSortKeepsNumericCodesBeforeLabels(t *testing.T) {
 // OnSortChange → refresh → SetRows. The last step must win.
 func TestHeaderClickProducesNumericOrder(t *testing.T) {
 	c := sortFixture(t)
-	// The size column is the last 96pt of the CSS-computed table bounds.
-	b := c.table.Bounds()
+	// A real header click on the Response (size) column, not the last one.
+	x, y := headerCenter(c, sizeColumnIndex)
 	core.NewDispatcher(c.tree).Dispatch(c.table.ElementID(), &event.Event{
-		Type: event.MouseClick, GlobalX: b.X + b.Width - 48, GlobalY: b.Y + 12,
+		Type: event.MouseClick, GlobalX: x, GlobalY: y,
 	})
 	if c.ex.sortKey != "size" {
 		t.Fatalf("header click sorted %q instead of the size column", c.ex.sortKey)
@@ -130,7 +145,7 @@ func TestHeaderClickProducesNumericOrder(t *testing.T) {
 	}
 	rows := c.table.Rows()
 	for ri, idx := range c.visible {
-		if rows[ri][6] != c.records[idx].ShortSizeLabel() {
+		if rows[ri][sizeColumnIndex] != listResponseSizeLabel(&c.records[idx]) {
 			t.Errorf("row %d size cell is out of sync with c.visible", ri)
 		}
 	}
@@ -166,9 +181,9 @@ func TestDurationColumnSortsByMeasuredDuration(t *testing.T) {
 			t.Fatalf("duration order = %v ms, want %v", visibleDurations(c), want)
 		}
 	}
-	clickHeader := 588 + 84/2
+	hx, hy := headerCenter(c, 6) // Duration
 	core.NewDispatcher(c.tree).Dispatch(c.table.ElementID(), &event.Event{
-		Type: event.MouseClick, GlobalX: float32(clickHeader), GlobalY: 84 + 16,
+		Type: event.MouseClick, GlobalX: hx, GlobalY: hy,
 	})
 	if c.ex.sortKey != "duration" {
 		t.Fatalf("header click sorted %q instead of duration", c.ex.sortKey)

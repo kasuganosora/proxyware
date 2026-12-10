@@ -38,6 +38,14 @@ github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnr
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
 github.com/kasuganosora/ui v0.3.3 h1:2UAgRB8v/bEIuOBZO0ANo3p7/5CikSebzeB5dZRqJc4=
 github.com/kasuganosora/ui v0.3.3/go.mod h1:8a+46DG87qjiOlFlwH/NWG5GeSEy6OLLg7Iscv4s+K8=
+github.com/kasuganosora/ui v0.3.4 h1:e8aTBG7yi0iTTPTib/IMJmbYExCRFnR2fLHKNOFM214=
+github.com/kasuganosora/ui v0.3.4/go.mod h1:8a+46DG87qjiOlFlwH/NWG5GeSEy6OLLg7Iscv4s+K8=
+github.com/kasuganosora/ui v0.3.6 h1:1auf6OqHBRj+nuhRZpL0Pc/UFNZ/0Ed55n9LMZKPlZc=
+github.com/kasuganosora/ui v0.3.6/go.mod h1:8a+46DG87qjiOlFlwH/NWG5GeSEy6OLLg7Iscv4s+K8=
+github.com/kasuganosora/ui v0.3.7 h1:zYt14h600jiwtIP0S8G23YQt0BbGvAJvEPKUJqHpyw4=
+github.com/kasuganosora/ui v0.3.7/go.mod h1:8a+46DG87qjiOlFlwH/NWG5GeSEy6OLLg7Iscv4s+K8=
+github.com/kasuganosora/ui v0.3.8 h1:dUNK/erJIumRxNbxSnwFjz4E6mz4ECsNDYB8tfOzp7E=
+github.com/kasuganosora/ui v0.3.8/go.mod h1:8a+46DG87qjiOlFlwH/NWG5GeSEy6OLLg7Iscv4s+K8=
 github.com/klauspost/cpuid/v2 v2.3.0 h1:S4CRMLnYUhGeDFDqkGriYKdfoFlDnMtqTiI/sFzhA9Y=
 github.com/klauspost/cpuid/v2 v2.3.0/go.mod h1:hqwkgyIinND0mEev00jJYCxPNVRVXFQeu1XKlok6oO0=
 github.com/leodido/go-urn v1.4.0 h1:WT9HwE9SGECu3lg4d/dIA+jxlljEa1/ffXKmRjqdmIQ=

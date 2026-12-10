@@ -186,8 +186,9 @@ func TestFilterAndSelection(t *testing.T) {
 	if len(c.visible) != 3 {
 		t.Fatalf("expected 3 visible rows, got %d", len(c.visible))
 	}
-	if c.visible[0] != 2 {
-		t.Fatalf("newest session should be first, got index %d", c.visible[0])
+	// Proxyman's default list is ascending by #, oldest session on top.
+	if c.visible[0] != 0 {
+		t.Fatalf("oldest session should be first, got index %d", c.visible[0])
 	}
 
 	c.query = "login"
@@ -195,7 +196,7 @@ func TestFilterAndSelection(t *testing.T) {
 	if len(c.visible) != 1 {
 		t.Fatalf("filter 'login' should leave 1 row, got %d", len(c.visible))
 	}
-	if c.table.Rows()[0][1] != "POST" {
+	if c.table.Rows()[0][3] != "POST" {
 		t.Fatalf("filtered row is not the POST request: %v", c.table.Rows()[0])
 	}
 
@@ -235,8 +236,8 @@ func TestRowShapeMatchesColumns(t *testing.T) {
 	c.refresh()
 
 	n := len(c.table.Columns())
-	if n != 7 {
-		t.Fatalf("expected 7 columns, got %d", n)
+	if n != len(listColumns()) {
+		t.Fatalf("expected %d columns, got %d", len(listColumns()), n)
 	}
 	for i, row := range c.table.Rows() {
 		if len(row) != n {
@@ -246,16 +247,17 @@ func TestRowShapeMatchesColumns(t *testing.T) {
 			t.Errorf("row %d uses the long status label: %q", i, row[4])
 		}
 	}
-	// Newest first, so the tunnel session is row 0.
-	row0 := c.table.Rows()[0]
-	if row0[3] != "(CONNECT)" {
-		t.Errorf("tunnel path label = %q, want (CONNECT)", row0[3])
+	// Ascending by #, so the tunnel session is the last row.
+	rows := c.table.Rows()
+	last := rows[len(rows)-1]
+	if last[1] != "https://secure.example.com:443" {
+		t.Errorf("tunnel URL = %q", last[1])
 	}
-	if row0[4] != "TUNNEL" {
-		t.Errorf("tunnel status = %q, want TUNNEL", row0[4])
+	if last[4] != "TUNNEL" {
+		t.Errorf("tunnel status = %q, want TUNNEL", last[4])
 	}
-	if row0[6] != "2K" {
-		t.Errorf("short size = %q, want 2K", row0[6])
+	if last[8] != "2.00 KB" {
+		t.Errorf("response size = %q, want 2.00 KB", last[8])
 	}
 }
 

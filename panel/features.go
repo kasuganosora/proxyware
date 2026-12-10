@@ -143,7 +143,10 @@ type appendable interface{ AppendChild(widget.Widget) }
 
 func (c *Controller) initExtras(parent appendable) {
 	cfg, tree := c.cfg, c.tree
-	e := &extras{splitRatio: 0.48}
+	// Proxyman's default list is ascending by # (oldest at the top, new
+	// traffic appended) with the ^ caret in the # header. The controller's
+	// numeric sort is the single source of that order.
+	e := &extras{splitRatio: 0.48, sortKey: "id", sortDesc: false}
 
 	// Ten tabs must fit the detail column. The library charges SpaceMD*2 per
 	// tab header; at the default 16 that is 320px of padding alone and the
@@ -168,6 +171,10 @@ func (c *Controller) initExtras(parent appendable) {
 	e.viewTabs.OnChange(func(v string) { c.setView(v) })
 
 	e.ctxMenu = widget.NewContextMenu(tree, cfg)
+	// The Proxyman list has 13 columns, so the visibility section adds 13
+	// entries. A 22pt (macOS menu) rhythm keeps the whole menu inside the
+	// window instead of dropping entries or painting over the status bar.
+	e.ctxMenu.SetItemHeight(22)
 	e.ctxMenu.SetWidth(208)
 
 	e.toast = widget.NewNotification(tree, "提示", "", cfg)
@@ -836,29 +843,50 @@ func selectedJSONPath(path string) string {
 
 // --- sorting --------------------------------------------------------------
 
-var tableKeys = []string{"id", "method", "host", "path", "status", "duration", "size"}
+// tableKeys is the exact order of listColumns(). The Response column keeps
+// the historic "size" key so numeric sorting and its guards survive the
+// Proxyman relayout.
+var tableKeys = []string{
+	"id", "url", "client", "method", "status", "time", "duration",
+	"request", "size", "ssl", "edited", "tools", "comment",
+}
 
 // sizeColumnIndex is shared by the visibility menu tests and the clipboard
 // parity tests; a guard in sort_boundary_test.go keeps it honest if another
 // column is inserted.
-const sizeColumnIndex = 6
+const sizeColumnIndex = 8
 
 func (c *Controller) cellValue(r *capture.Record, key string) string {
 	switch key {
 	case "id":
 		return fmt.Sprintf("%d", r.ID)
+	case "url":
+		return listURLLabel(r)
+	case "client":
+		return listClientLabel(r)
 	case "method":
 		return r.Method
-	case "host":
-		return r.Host
-	case "path":
-		return r.PathLabel()
 	case "status":
 		return r.CodeLabel()
+	case "time":
+		return listTimeLabel(r)
 	case "duration":
 		return r.DurationLabel()
+	case "request":
+		return listSizeLabel(r.ReqSize)
 	case "size":
-		return r.ShortSizeLabel()
+		return listResponseSizeLabel(r)
+	case "ssl":
+		if r.MITM || r.Tunnel || strings.EqualFold(r.Scheme, "https") {
+			return "SSL"
+		}
+		return ""
+	case "edited":
+		return c.listEditedLabel(r)
+	case "tools":
+		return strings.Join(r.Tools, " ")
+	case "comment":
+		return r.Note
 	}
 	return ""
 }
@@ -874,6 +902,10 @@ func (c *Controller) sortValue(r *capture.Record, key string) (num float64, text
 		return float64(r.ID), "", true
 	case "size":
 		return float64(r.RespSize), "", true
+	case "request":
+		return float64(r.ReqSize), "", true
+	case "time":
+		return float64(r.StartedAt.UnixNano()), "", true
 	case "duration":
 		return float64(r.Duration), "", true
 	case "status":

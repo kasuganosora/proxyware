@@ -240,7 +240,9 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	}
 
 	c := &Controller{
-		tree: tree, cfg: cfg, tableRowH: widget.CompactRowHeight(cfg, cfg.FontSize),
+		// listRowH is the measured Proxyman compact list rhythm. The
+		// font-coupled rowHeight() still drives the Key/Value inspector.
+		tree: tree, cfg: cfg, tableRowH: listRowH,
 		store: store, proxy: proxy, root: root, frame: f,
 		selected: -1, mode: "response", view: "text",
 		messages:     make(chan string, 16),
@@ -402,22 +404,29 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		c.rpCount, c.rpInterval, c.rpConcurrency, c.rpBatch, c.rpNew,
 	)
 
+	// The session list is a strict Proxyman reproduction: 13 columns, a 31pt
+	// status gutter, 20pt rows, a 27pt header and pill/decoration painting.
 	// Table hands "column width - 2*SpaceMD" to the shaper as MaxWidth, but
-	// glyph advances are physical pixels on a 2x framebuffer. Give the table
-	// its own tight-padding Config copy: fixed columns keep their width, the
-	// text gains usable room, and every other widget keeps the shared Config.
+	// glyph advances are physical pixels on a 2x framebuffer, so the list
+	// gets its own tight-padding Config copy while every other widget keeps
+	// the shared Config.
 	tableCfg := *cfg
-	tableCfg.SpaceMD = 6
-	c.table = widget.NewTable(tree, []widget.TableColumn{
-		{ColKey: "id", Title: "#", Width: 48, Align: widget.TableAlignCenter, Sorter: true},
-		{ColKey: "method", Title: "方法", Width: 130, Sorter: true},
-		{ColKey: "host", Title: "主机", Width: 190, Ellipsis: true, Sorter: true},
-		{ColKey: "path", Title: "路径", Width: 0, Ellipsis: true, Sorter: true}, // auto = remaining
-		{ColKey: "status", Title: "状态", Width: 110, Align: widget.TableAlignCenter, Sorter: true},
-		{ColKey: "duration", Title: "耗时", Width: 84, Align: widget.TableAlignRight, Sorter: true},
-		{ColKey: "size", Title: "大小", Width: 96, Align: widget.TableAlignRight, Sorter: true},
-	}, &tableCfg)
-	c.table.SetRowHeight(c.tableRowH)
+	tableCfg.SpaceMD = 4
+	tableCfg.FontSize = 7
+	tableCfg.FontSizeSm = 6.5
+	tableCfg.BgColor = listCanvasBg
+	tableCfg.TextColor = listRowText
+	tableCfg.TextSecondaryColor = listHeaderText
+	c.table = widget.NewTable(tree, listColumns(), &tableCfg)
+	c.table.SetRowHeight(listRowH)
+	c.table.SetHeaderHeight(listHeaderH)
+	c.table.SetGutterWidth(listGutterW)
+	c.table.SetChrome(listChrome)
+	c.table.SetColumnDividers(true)
+	c.table.SetRowDividers(false)
+	c.table.SetSortIndicator(true)
+	c.table.SetSort("id", false)
+	c.table.SetStyler(c.listStyler())
 	c.table.SetStripe(true)
 	c.table.SetBordered(false)
 	c.table.SetHover(true)
@@ -1558,16 +1567,7 @@ func (c *Controller) refresh() {
 	// surplus cell, so a mismatch here would shift the visible columns.
 	rows := make([][]string, 0, len(c.visible))
 	for _, idx := range c.visible {
-		r := &c.records[idx]
-		rows = append(rows, []string{
-			fmt.Sprintf("%d", r.ID),
-			r.Method,
-			r.Host,
-			r.PathLabel(),
-			r.CodeLabel(),
-			r.DurationLabel(),
-			r.ShortSizeLabel(),
-		})
+		rows = append(rows, c.listRow(&c.records[idx]))
 	}
 	c.table.SetRows(rows)
 
