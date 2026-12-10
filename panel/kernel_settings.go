@@ -32,6 +32,9 @@ const (
 	mitmHostsHint = `{"allow":["example.com"],"bypass":["bank.example.com"]} · 空 allow = 解密全部`
 	annotateHint  = `{"note":"重点排查","tags":["重点","retry"]} · 作用于当前选中会话`
 	toolsHint     = `{"no_caching":true,"block_cookies":true} · 作用于后续所有会话`
+	// The info caption has a ~242pt budget at 2x DPI; a field list here was
+	// clipped in the real frame, so keep it to the action's meaning.
+	configHint = `配置集 JSON · 保存后整体生效`
 )
 
 func (c *Controller) openKernelEditor(mode string) {
@@ -48,6 +51,9 @@ func (c *Controller) openKernelEditor(mode string) {
 	case "tools":
 		doc = toolsDoc{NoCaching: c.proxy.NoCaching(), BlockCookies: c.proxy.BlockCookies()}
 		e.kernelEditorInfo.SetText("网络工具 JSON · 无缓存 / 屏蔽 Cookie")
+	case "config":
+		doc = c.proxy.Config()
+		e.kernelEditorInfo.SetText(configHint)
 	case "annotate":
 		r, ok := c.store.Get(c.selectedID())
 		if !ok {
@@ -102,6 +108,18 @@ func (c *Controller) saveKernelEditor() {
 		}
 		c.proxy.SetTools(doc.NoCaching, doc.BlockCookies)
 		c.postMessage(fmt.Sprintf("网络工具：%s", strings.Join(enabledToolNames(doc), " · ")))
+	case "config":
+		var doc capture.ProxyConfig
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			c.postMessage("配置集 JSON 有误：" + err.Error())
+			return
+		}
+		if err := c.proxy.ApplyConfig(doc); err != nil {
+			c.postMessage("配置集未生效：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("配置集已生效：规则 %d · 断点 %d · 节流 %s",
+			len(doc.Rules), len(doc.Breakpoints), throttlePresetLabel(c.proxy.Throttle())))
 	case "annotate":
 		var doc annotationDoc
 		if err := json.Unmarshal([]byte(text), &doc); err != nil {
@@ -233,6 +251,27 @@ func (c *Controller) CycleThrottle() {
 	c.postMessage("网络节流：" + next.Label)
 }
 
+// RunExportConfig / RunImportConfig are the portable counterpart of the
+// in-place config JSON editor: a preset can be saved once and applied on
+// another machine (or by -import-config) without editing a long document.
+func (c *Controller) RunExportConfig() {
+	if err := c.proxy.ExportConfig(c.configFile); err != nil {
+		c.postMessage("导出配置集失败：" + err.Error())
+		return
+	}
+	c.postMessage("已导出配置集 " + c.configFile)
+}
+
+func (c *Controller) RunImportConfig() {
+	if err := c.proxy.ImportConfig(c.configFile); err != nil {
+		c.postMessage("加载配置集失败：" + err.Error())
+		return
+	}
+	c.updateKernelState()
+	c.refreshExtras()
+	c.postMessage("已加载配置集 " + c.configFile)
+}
+
 // RunRestoreJSON / RunRestoreHAR expose the kernel's replace-on-import
 // semantics. The existing "导入会话 JSON" / "导入 HAR" actions append; these
 // replace the whole session list after the file has been parsed successfully.
@@ -303,6 +342,8 @@ func (c *Controller) kernelEditorHint() string {
 		return annotateHint
 	case "tools":
 		return toolsHint
+	case "config":
+		return configHint
 	default:
 		return ""
 	}

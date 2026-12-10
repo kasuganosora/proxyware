@@ -40,6 +40,7 @@ const (
 	DefaultCurlFile    = "proxyware-selected.sh"
 	DefaultCSVFile     = "proxyware-sessions.csv"
 	DefaultReportFile  = "proxyware-report.md"
+	DefaultConfigFile  = "proxyware-config.json"
 )
 
 var (
@@ -152,6 +153,7 @@ type Controller struct {
 	curlFile    string
 	csvFile     string
 	reportFile  string
+	configFile  string
 
 	// ex owns the widgets added in features.go (tabs, context menu, toast,
 	// splitter, diff/stats/host views).
@@ -164,8 +166,8 @@ type Controller struct {
 	// breakEditorOpen uses the same editor widgets from the paused view to
 	// edit the full breakpoint-rule list as one JSON document.
 	breakEditorOpen bool
-	// kernelEditorMode is "" | "mitm-hosts" | "annotate". The stats view owns
-	// one compact JSON editor shared by both kernel surfaces.
+	// kernelEditorMode is "" | "mitm-hosts" | "annotate" | "tools" | "config".
+	// The stats view owns one compact JSON editor shared by all kernel surfaces.
 	kernelEditorMode string
 	// caDir is resolved from -ca-dir (or the default config dir) so a GUI
 	// MITM toggle reuses exactly the CA the CLI would have created.
@@ -236,7 +238,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		spoolBodies:  make(map[int][]byte),
 		sessionFile:  DefaultSessionFile, harFile: DefaultHARFile,
 		curlFile: DefaultCurlFile, csvFile: DefaultCSVFile,
-		reportFile:   DefaultReportFile,
+		reportFile: DefaultReportFile, configFile: DefaultConfigFile,
 		htmlWarnings: f.warnings,
 	}
 
@@ -1001,6 +1003,16 @@ func (c *Controller) SetReportFile(path string) {
 		c.reportFile = path
 	}
 }
+
+// SetConfigFile points the preset export/import buttons at a test-safe path.
+func (c *Controller) SetConfigFile(path string) {
+	if strings.TrimSpace(path) != "" {
+		c.configFile = path
+	}
+}
+
+// ConfigFile returns the preset path currently used by file actions.
+func (c *Controller) ConfigFile() string { return c.configFile }
 
 // SessionFile returns the JSON log path currently used by file actions.
 func (c *Controller) SessionFile() string { return c.sessionFile }
