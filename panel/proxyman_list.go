@@ -13,14 +13,24 @@ import (
 
 // The Proxyman session list, reproduced from a real 2x reference frame.
 // Every number below is a logical point measured on that frame (pixel/2):
-// 20pt rows (the 4pt grid neighbour of the measured 19pt), a 27pt header, a 31pt status gutter and thirteen columns whose
-// fixed widths add up to 770pt. URL is the single auto column, so resizing or
-// dragging the splitter preserves the proportions of all the other columns.
+// a 31pt status gutter and thirteen columns whose fixed widths add up to
+// 770pt. URL is the single auto column, so resizing or dragging the splitter
+// preserves the proportions of all the other columns.
+//
+// The vertical rhythm is deliberately looser than the reference's 19pt rows:
+// macOS HIG's large list row (28pt) and column header (32pt) on the 4pt
+// grid. The library centres the text vertically, so the extra leading is
+// air above and below the glyphs rather than a bigger font.
 const (
-	listRowH      float32 = 20
-	listHeaderH   float32 = 27
+	listRowH      float32 = 28
+	listHeaderH   float32 = 32
 	listGutterW   float32 = 31
 	listURLColumn         = 1
+
+	// Decorations grow with the row so the taller bands do not read as empty.
+	listBadgeH float32 = 14
+	listDotD   float32 = 10
+	listIconD  float32 = 12
 )
 
 // Palette sampled from the reference frame. The selected row is a solid
@@ -214,7 +224,7 @@ func (c *Controller) listStyler() widget.TableStyler {
 			if r.Err != "" {
 				dot = listDotError
 			}
-			return widget.TableCellStyle{Dot: dot, DotOffset: 5.5}
+			return widget.TableCellStyle{Dot: dot, DotOffset: 5.5, DotSize: listDotD}
 		}
 		text := listRowText
 		if selected {
@@ -225,23 +235,23 @@ func (c *Controller) listStyler() widget.TableStyler {
 			return widget.TableCellStyle{TextColor: text}
 		case 2: // Client: a browser-style favicon before the name
 			return widget.TableCellStyle{
-				TextColor: text, Icon: widget.TableIconBrowser, IconColor: listIconInk, IconSize: 10,
+				TextColor: text, Icon: widget.TableIconBrowser, IconColor: listIconInk, IconSize: listIconD,
 			}
 		case 3: // Method pill
 			badge := listMethodBadgeColor(r.Method)
 			if selected {
 				badge = listBadgeOnSel
 			}
-			return widget.TableCellStyle{Badge: badge, BadgeText: listSelectedTxt, BadgePad: 5}
+			return widget.TableCellStyle{Badge: badge, BadgeText: listSelectedTxt, BadgePad: 5, BadgeHeight: listBadgeH}
 		case 4: // Status pill: green on dark, highlighted on the orange row
 			badge, ink := listStatusBadgeColor(listStatusLabel(r))
 			if selected {
 				badge, ink = listBadgeOnSel, listSelectedTxt
 			}
-			return widget.TableCellStyle{Badge: badge, BadgeText: ink, BadgePad: 4}
+			return widget.TableCellStyle{Badge: badge, BadgeText: ink, BadgePad: 4, BadgeHeight: listBadgeH}
 		case 9: // SSL lock
 			if r.MITM || r.Tunnel || strings.EqualFold(r.Scheme, "https") {
-				return widget.TableCellStyle{Icon: widget.TableIconUnlock, IconColor: listIconInk, IconSize: 10}
+				return widget.TableCellStyle{Icon: widget.TableIconUnlock, IconColor: listIconInk, IconSize: listIconD}
 			}
 		case 10: // Edited marker
 			if value != "" {
@@ -249,7 +259,7 @@ func (c *Controller) listStyler() widget.TableStyler {
 			}
 		case 11: // Tools: an affordance only when something actually fired
 			if len(r.Tools) > 0 || len(r.RuleHits) > 0 || r.Breakpoint != "" {
-				return widget.TableCellStyle{Icon: widget.TableIconCopy, IconColor: listIconInk, IconSize: 10}
+				return widget.TableCellStyle{Icon: widget.TableIconCopy, IconColor: listIconInk, IconSize: listIconD}
 			}
 		case 12: // Comment
 			return widget.TableCellStyle{TextColor: text}

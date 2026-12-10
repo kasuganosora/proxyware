@@ -56,6 +56,10 @@ func TestProxymanListHeaderIsStrictlyReproduced(t *testing.T) {
 	if cols[listURLColumn].Width != 0 {
 		t.Error("URL must be the single auto column")
 	}
+	// macOS large-row rhythm on the 4pt grid: looser than the 19pt reference.
+	if listRowH != 28 || listHeaderH != 32 || !onGrid(listRowH) || !onGrid(listHeaderH) {
+		t.Errorf("rhythm constants drifted: row %.0f header %.0f", listRowH, listHeaderH)
+	}
 	if c.table.GutterWidth() != listGutterW || c.table.HeaderHeight() != listHeaderH ||
 		c.table.RowHeight() != listRowH {
 		t.Errorf("rhythm drifted: gutter %.0f header %.0f row %.0f",
@@ -117,13 +121,16 @@ func TestProxymanListStylerMapsReferenceDecorations(t *testing.T) {
 	if got := style(0, -1, ""); got.Dot != listDot || got.DotOffset <= 0 {
 		t.Errorf("gutter dot = %+v", got)
 	}
+	if got := style(0, -1, ""); got.DotSize != listDotD {
+		t.Errorf("gutter dot diameter = %.0f, want %.0f", got.DotSize, listDotD)
+	}
 	if got := style(2, -1, ""); got.Dot != listDotError {
 		t.Errorf("error dot = %+v, want red", got)
 	}
-	if got := style(0, 2, "Google Chrome"); got.Icon != widget.TableIconBrowser || got.IconSize != 10 {
+	if got := style(0, 2, "Google Chrome"); got.Icon != widget.TableIconBrowser || got.IconSize != listIconD {
 		t.Errorf("client favicon = %+v", got)
 	}
-	if got := style(0, 3, "POST"); got.Badge != listBadgeOnSel {
+	if got := style(0, 3, "POST"); got.Badge != listBadgeOnSel || got.BadgeHeight != listBadgeH {
 		t.Errorf("selected method badge = %+v, want the dark brown pill", got)
 	}
 	if got := style(1, 3, "GET"); got.Badge != listMethodBadge {
@@ -228,8 +235,10 @@ func TestProxymanListFrameMatchesReferencePalette(t *testing.T) {
 	// Blue method pill, dark green status pill and a vertical hairline.
 	methodX := float64(listColumnX(b.X, b.Width, 3) + 3)
 	statusX := float64(listColumnX(b.X, b.Width, 4) + 2)
-	near("method pill", methodX, rowY(1), listMethodBadge)
-	near("status pill", statusX, rowY(1), listStatusBadge)
+	// Sample the pill's lower edge: the centre of a 14pt pill is glyph ink.
+	pillY := rowY(1) + float64(listBadgeH)/2 - 2
+	near("method pill", methodX, pillY, listMethodBadge)
+	near("status pill", statusX, pillY, listStatusBadge)
 	near("column divider", float64(listColumnX(b.X, b.Width, 6)), rowY(1), listDivider)
 	// Green dots repeat at exactly the compact row rhythm.
 	var dots []float64
@@ -256,8 +265,8 @@ func TestProxymanListFrameMatchesReferencePalette(t *testing.T) {
 		t.Fatalf("found %d gutter dots, want at least 5", len(centres))
 	}
 	for i := 1; i < len(centres)-1; i++ {
-		if d := centres[i] - centres[i-1]; d < 19 || d > 21 {
-			t.Errorf("dot spacing %.1fpt, want the 20pt row rhythm (centres %v)", d, centres)
+		if d := centres[i] - centres[i-1]; d < float64(listRowH)-1 || d > float64(listRowH)+1 {
+			t.Errorf("dot spacing %.1fpt, want the %.0fpt row rhythm (centres %v)", d, listRowH, centres)
 		}
 	}
 }

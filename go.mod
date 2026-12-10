@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/gorilla/websocket v1.5.3
-	github.com/kasuganosora/ui v0.3.8
+	github.com/kasuganosora/ui v0.3.9
 	golang.org/x/net v0.51.0
 )
 

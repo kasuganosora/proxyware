@@ -405,15 +405,15 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	)
 
 	// The session list is a strict Proxyman reproduction: 13 columns, a 31pt
-	// status gutter, 20pt rows, a 27pt header and pill/decoration painting.
+	// status gutter, 28pt rows, a 32pt header and pill/decoration painting.
 	// Table hands "column width - 2*SpaceMD" to the shaper as MaxWidth, but
 	// glyph advances are physical pixels on a 2x framebuffer, so the list
 	// gets its own tight-padding Config copy while every other widget keeps
 	// the shared Config.
 	tableCfg := *cfg
-	tableCfg.SpaceMD = 4
-	tableCfg.FontSize = 7
-	tableCfg.FontSizeSm = 6.5
+	tableCfg.SpaceMD = 3
+	tableCfg.FontSize = 7.5
+	tableCfg.FontSizeSm = 7
 	tableCfg.BgColor = listCanvasBg
 	tableCfg.TextColor = listRowText
 	tableCfg.TextSecondaryColor = listHeaderText
