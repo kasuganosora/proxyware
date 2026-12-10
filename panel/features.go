@@ -143,7 +143,7 @@ type appendable interface{ AppendChild(widget.Widget) }
 
 func (c *Controller) initExtras(parent appendable) {
 	cfg, tree := c.cfg, c.tree
-	e := &extras{splitRatio: 0.60}
+	e := &extras{splitRatio: 0.48}
 
 	// Ten tabs must fit the detail column. The library charges SpaceMD*2 per
 	// tab header; at the default 16 that is 320px of padding alone and the
@@ -176,21 +176,21 @@ func (c *Controller) initExtras(parent appendable) {
 	e.toast.SetWidth(300)
 
 	e.splitter = widget.NewSplitter(tree, cfg)
-	e.splitter.SetDirection(widget.SplitterHorizontal)
+	e.splitter.SetDirection(widget.SplitterVertical)
 	e.splitter.SetMinRatio(0.35)
 	e.splitter.SetMaxRatio(0.78)
 	// The library defaults the Home / double-click restore point to 0.5,
-	// which does not match this frame's 60% toolbar-to-detail split. Without
+	// which does not match this frame's 48% list-to-inspector split. Without
 	// this, resetting the divider visibly jumps the whole CSS layout.
 	e.splitter.SetResetRatio(e.splitRatio)
 	e.splitter.SetRatio(e.splitRatio)
 	e.splitter.OnRatioChange(func(r float32) { e.splitRatio = r })
 	// A full-body splitter would swallow every table click. Only the 16px
-	// strip around the painted divider is hittable; everything else falls
-	// through to the widgets underneath.
+	// strip around the painted horizontal divider is hittable; everything
+	// else falls through to the widgets underneath.
 	e.splitter.SetHitTestFunc(func(lx, ly float32) bool {
 		b := e.splitter.Bounds()
-		return math.Abs(float64(lx-b.Width*e.splitter.Ratio())) <= 8
+		return math.Abs(float64(ly-b.Height*e.splitter.Ratio())) <= 8
 	})
 
 	e.diff = widget.NewDiffView(tree, cfg)
@@ -943,21 +943,26 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	if e == nil {
 		return
 	}
-	c.set(e.splitter, 0, m.bodyTop, w, m.bodyH)
+	c.set(e.splitter, m.formX, m.bodyTop, w-m.formX, m.bodyH)
 	// Re-sync after a resize: the ratio is authoritative, not a stale bar x.
 	e.splitter.SetRatio(e.splitRatio)
 
-	c.set(e.viewTabs, dx, m.bodyTop+40, dw, 38)
-
-	// Bottom-left, never top-right: the old position (w-316, toolbarH+10)
-	// covered the Response button, the inspector tabs and the info header.
-	// A transient toast may overlap inert content, but it must not sit on top
-	// of a control the user is about to click.
-	const toastW, toastH float32 = 300, 80
-	x, y := float32(16), m.statusTop-toastH-12
-	if x+toastW > w-12 {
-		x = w - toastW - 12
+	// The tab strip shares its row with the find bar: the ten view tabs take
+	// the left part and the find controls take the right, the way Proxyman
+	// puts a filter field at the right of its content-type tab row.
+	findW := float32(0)
+	if c.findBarActive() {
+		findW = 500
 	}
+	c.set(e.viewTabs, dx, detailY-paneTabH, dw-findW, paneTabH)
+
+	// Bottom-right gutter. The old top-right position (w-316, toolbarH+10)
+	// covered the Response button, the inspector tabs and the info header;
+	// the replay form now leaves a 320pt gutter so the toast never sits on
+	// an editable control. The toolbar-height position is also clear of the
+	// view tab strip, which moved to the top of the main column.
+	const toastW, toastH float32 = 300, 80
+	x, y := w-toastW-12, m.statusTop-toastH-12
 	if x < 12 {
 		x = 12
 	}
@@ -992,13 +997,15 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.breakRulesBtn,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop)
 	if c.findBarActive() {
-		c.set(e.findInput, dx, detailY, 164, 28)
-		c.set(e.findNext, dx+172, detailY, 72, 28)
-		c.set(e.findPrev, dx+252, detailY, 72, 28)
-		c.set(e.findInfo, dx+332, detailY+4, 76, 22)
+		fx := dx + dw - findW
+		fy := detailY - paneTabH
+		c.set(e.findInput, fx, fy+2, 164, 24)
+		c.set(e.findNext, fx+172, fy+2, 72, 24)
+		c.set(e.findPrev, fx+252, fy+2, 72, 24)
+		c.set(e.findInfo, fx+332, fy+5, 76, 20)
 		// 清除 needs two CJK glyphs plus the Button's SpaceMD*2 padding;
 		// 48pt ellipsised the label in the real Metal frame.
-		c.set(e.findClear, dx+416, detailY, 64, 28)
+		c.set(e.findClear, fx+416, fy+2, 64, 24)
 	}
 	// Both the rules and the paused view can own the same JSON editor widgets.
 	placeEditor := func() {

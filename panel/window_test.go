@@ -321,7 +321,7 @@ func TestViewSwitchAndHexEditing(t *testing.T) {
 	c.place(1280, 800)
 	hexBounds := tree.Get(c.hexView.ElementID()).Layout().Bounds
 	textBounds := tree.Get(c.textView.ElementID()).Layout().Bounds
-	if hexBounds.Width < 100 || hexBounds.Height < 100 {
+	if hexBounds.Width < 100 || hexBounds.Height < 60 {
 		t.Errorf("HexView has no real viewport in hex mode: %+v", hexBounds)
 	}
 	if textBounds.Width > 0 || textBounds.Height > 0 {
@@ -539,16 +539,17 @@ func TestCSSFrameDrivesMainLayout(t *testing.T) {
 		got  frameDims
 		want frameDims
 	}{
-		{"toolbar", dimsOf(tree, c.frame.toolbar), frameDims{0, 0, 1280, 84}},
-		{"body", dimsOf(tree, c.frame.body), frameDims{0, 84, 1280, 688}},
-		{"left", dimsOf(tree, c.frame.left), frameDims{0, 84, 768, 688}},
-		{"detail", dimsOf(tree, c.frame.detail), frameDims{768, 84, 512, 688}},
-		{"status", dimsOf(tree, c.frame.status), frameDims{0, 772, 1280, 28}},
-		{"table follows CSS body", dimsOf(tree, c.table), frameDims{0, 84, 768, 688}},
-		{"inspector form box", dimsOf(tree, c.frame.form), frameDims{782, 220, 484, 542}},
-		// The find bar owns the first findBarH of the CSS form box; the body
-		// inspector is shifted by exactly that much and loses the same height.
-		{"text view below find bar", dimsOf(tree, c.textView), frameDims{782, 220 + findBarH, 484, 542 - findBarH}},
+		{"toolbar", dimsOf(tree, c.frame.toolbar), frameDims{0, 0, 1280, 64}},
+		{"sidebar", dimsOf(tree, c.frame.sidebar), frameDims{0, 64, 150, 712}},
+		{"body", dimsOf(tree, c.frame.body), frameDims{0, 64, 1280, 712}},
+		{"left", dimsOf(tree, c.frame.left), frameDims{150, 64, 1130, 341.8}},
+		{"detail", dimsOf(tree, c.frame.detail), frameDims{150, 405.8, 1130, 370.2}},
+		{"status", dimsOf(tree, c.frame.status), frameDims{0, 776, 1280, 24}},
+		{"table follows CSS list", dimsOf(tree, c.table), frameDims{150, 64, 1130, 341.8}},
+		{"inspector form box", dimsOf(tree, c.frame.form), frameDims{150, 445.8, 1130, 330.2}},
+		// The find bar shares the inspector tab strip, so the Response body
+		// starts right after the pane tab row and the two info lines.
+		{"text view below pane header", dimsOf(tree, c.textView), frameDims{715.5, 445.8 + paneHeaderH, 564.5, 258.2}},
 	}
 	for _, ck := range checks {
 		near(t, ck.name+" X", ck.got.x, ck.want.x)
@@ -557,21 +558,23 @@ func TestCSSFrameDrivesMainLayout(t *testing.T) {
 		near(t, ck.name+" H", ck.got.h, ck.want.h)
 	}
 
-	if st := c.frame.toolbar.Style(); st.Height.Amount != 84 {
-		t.Errorf("toolbar CSS height = %v, want 84px", st.Height.Amount)
+	if st := c.frame.toolbar.Style(); st.Height.Amount != 64 {
+		t.Errorf("toolbar CSS height = %v, want 64px", st.Height.Amount)
 	}
-	if st := c.frame.left.Style(); st.Width.Unit != layout.UnitPercent {
-		t.Errorf("left column CSS width unit = %v, want percent", st.Width.Unit)
+	if st := c.frame.left.Style(); st.FlexBasis.Unit != layout.UnitPercent {
+		t.Errorf("list pane CSS flex-basis unit = %v, want percent", st.FlexBasis.Unit)
 	} else {
-		near(t, "left column CSS width", st.Width.Amount, 60)
+		near(t, "list pane CSS flex-basis", st.FlexBasis.Amount, 48)
 	}
 
-	// Dragging the splitter changes the CSS declaration, not a Go constant.
+	// Dragging the horizontal splitter changes the CSS declaration, not a
+	// Go constant; both panes keep the full content width.
 	c.ex.splitRatio = 0.70
 	c.Layout(tree, root, 1280, 800)
-	near(t, "left column after ratio change", c.frame.left.Bounds().Width, 896)
-	near(t, "table follows ratio change", c.table.Bounds().Width, 896)
-	near(t, "detail fills the rest", c.frame.detail.Bounds().Width, 384)
+	near(t, "list pane after ratio change", c.frame.left.Bounds().Height, 498.4)
+	near(t, "table follows ratio change", c.table.Bounds().Height, 498.4)
+	near(t, "detail fills the rest", c.frame.detail.Bounds().Height, 213.6)
+	near(t, "list keeps the content width", c.table.Bounds().Width, 1130)
 }
 
 type frameDims struct{ x, y, w, h float32 }

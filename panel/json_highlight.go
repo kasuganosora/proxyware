@@ -11,13 +11,14 @@ import (
 
 // The Text inspector shows HTTP headers, a blank separator line, then the
 // body. Only the body is JSON, so header lines such as
-// "Content-Type: application/json" must never be coloured. Darker hues keep
-// the text legible on the light inspector surface.
+// "Content-Type: application/json" must never be coloured. The Proxyman-like
+// dark inspector needs light syntax hues: the old ink-blue / forest-green
+// palette was tuned for a white surface and disappeared on #252526.
 var (
-	jsonKeyColor     = uimath.ColorHex("#0052D9")
-	jsonStringColor  = uimath.ColorHex("#18794E")
-	jsonNumberColor  = uimath.ColorHex("#A15C00")
-	jsonLiteralColor = uimath.ColorHex("#7136A8")
+	jsonKeyColor     = uimath.ColorHex("#9CDCFE")
+	jsonStringColor  = uimath.ColorHex("#CE9178")
+	jsonNumberColor  = uimath.ColorHex("#B5CEA8")
+	jsonLiteralColor = uimath.ColorHex("#C586C0")
 )
 
 // jsonLineSpans colours one JSON line. Start/End are half-open RUNE columns

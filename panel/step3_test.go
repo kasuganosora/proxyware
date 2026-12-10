@@ -19,8 +19,8 @@ func TestSplitterResetRatioMatchesFrameDefault(t *testing.T) {
 	proxy := localcapture.NewProxy("127.0.0.1:0", store)
 	c, _ := newController(t, tree, cfg, store, proxy)
 
-	if c.ex.splitRatio != 0.60 {
-		t.Fatalf("frame default changed to %.2f; update this assertion and the CSS width", c.ex.splitRatio)
+	if c.ex.splitRatio != 0.48 {
+		t.Fatalf("frame default changed to %.2f; update this assertion and the CSS flex-basis", c.ex.splitRatio)
 	}
 	if got := c.ex.splitter.ResetRatioValue(); got != c.ex.splitRatio {
 		t.Fatalf("reset ratio = %.2f, frame default = %.2f; Home would jump the layout", got, c.ex.splitRatio)
@@ -45,11 +45,12 @@ func TestSplitterKeyboardRoutesToCSSFrame(t *testing.T) {
 	}
 
 	baseRatio := c.ex.splitRatio
-	baseLeft := c.frame.metrics(1280, 800).leftW
+	baseList := c.frame.metrics(1280, 800).listH
 
-	tree.RouteKey(&event.Event{Type: event.KeyDown, Key: event.KeyArrowRight})
+	// The divider is horizontal now, so ArrowDown grows the top list.
+	tree.RouteKey(&event.Event{Type: event.KeyDown, Key: event.KeyArrowDown})
 	if c.ex.splitRatio <= baseRatio {
-		t.Fatalf("ArrowRight did not move the divider: %.3f -> %.3f", baseRatio, c.ex.splitRatio)
+		t.Fatalf("ArrowDown did not move the divider: %.3f -> %.3f", baseRatio, c.ex.splitRatio)
 	}
 	if c.ex.splitter.Ratio() != c.ex.splitRatio {
 		t.Fatalf("host ratio %.3f out of sync with widget %.3f", c.ex.splitRatio, c.ex.splitter.Ratio())
@@ -57,20 +58,20 @@ func TestSplitterKeyboardRoutesToCSSFrame(t *testing.T) {
 
 	// The CSS frame, not just the widget, must follow on the next layout.
 	c.Layout(tree, root, 1280, 800)
-	wideLeft := c.frame.metrics(1280, 800).leftW
-	if wideLeft <= baseLeft {
-		t.Errorf("CSS left column did not grow: %.1f -> %.1f", baseLeft, wideLeft)
+	wideList := c.frame.metrics(1280, 800).listH
+	if wideList <= baseList {
+		t.Errorf("CSS list pane did not grow: %.1f -> %.1f", baseList, wideList)
 	}
 
 	tree.RouteKey(&event.Event{Type: event.KeyDown, Key: event.KeyHome})
-	if c.ex.splitRatio != 0.60 {
-		t.Fatalf("Home restored %.3f, want 0.60", c.ex.splitRatio)
+	if c.ex.splitRatio != 0.48 {
+		t.Fatalf("Home restored %.3f, want 0.48", c.ex.splitRatio)
 	}
 	c.Layout(tree, root, 1280, 800)
-	resetLeft := c.frame.metrics(1280, 800).leftW
-	if resetLeft >= wideLeft || math.Abs(float64(resetLeft-baseLeft)) > 0.5 {
-		t.Errorf("Home did not restore the CSS column: base %.1f, wide %.1f, reset %.1f",
-			baseLeft, wideLeft, resetLeft)
+	resetList := c.frame.metrics(1280, 800).listH
+	if resetList >= wideList || math.Abs(float64(resetList-baseList)) > 0.5 {
+		t.Errorf("Home did not restore the CSS pane: base %.1f, wide %.1f, reset %.1f",
+			baseList, wideList, resetList)
 	}
 }
 
@@ -90,13 +91,13 @@ func TestSplitterDoubleClickResetsRatio(t *testing.T) {
 	core.NewDispatcher(tree).Dispatch(c.ex.splitter.ElementID(), &event.Event{
 		Type:    event.MouseDoubleClick,
 		Button:  event.MouseButtonLeft,
-		GlobalX: b.X + b.Width*c.ex.splitter.Ratio(),
-		GlobalY: b.Y + 10,
+		GlobalX: b.X + 10,
+		GlobalY: b.Y + b.Height*c.ex.splitter.Ratio(),
 	})
-	if c.ex.splitter.Ratio() != 0.60 {
-		t.Errorf("double-click restored %.3f, want 0.60", c.ex.splitter.Ratio())
+	if c.ex.splitter.Ratio() != 0.48 {
+		t.Errorf("double-click restored %.3f, want 0.48", c.ex.splitter.Ratio())
 	}
-	if c.ex.splitRatio != 0.60 {
+	if c.ex.splitRatio != 0.48 {
 		t.Errorf("host ratio stayed at %.3f after reset", c.ex.splitRatio)
 	}
 }

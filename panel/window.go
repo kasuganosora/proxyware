@@ -27,9 +27,17 @@ import (
 const maxCachedSpoolBodies = 4
 
 const (
-	toolbarH float32 = 84 // two rows: primary actions + filters/replay/export
-	statusH  float32 = 28
-	rowH     float32 = 30
+	// Proxyman-style chrome: a 36pt window toolbar, a 28pt filter/tab row,
+	// a Favorites sidebar, a compact 24pt table and two inspector panes.
+	toolbarH   float32 = 64
+	toolbarRow float32 = 36
+	statusH    float32 = 24
+	sidebarW   float32 = 150
+	paneTabH   float32 = 40
+	// paneHeaderH covers the Request/Response tab row plus the two
+	// inspector info lines in the Response pane.
+	paneHeaderH float32 = 72
+	rowH        float32 = 24
 )
 
 // On-disk paths shared by the GUI file actions and the CLI persistence flags.
@@ -41,17 +49,6 @@ const (
 	DefaultCSVFile     = "proxyware-sessions.csv"
 	DefaultReportFile  = "proxyware-report.md"
 	DefaultConfigFile  = "proxyware-config.json"
-)
-
-var (
-	bgPage    = uimath.ColorHex("#F5F6F8")
-	bgSurface = uimath.ColorHex("#FFFFFF")
-	bgStatus  = uimath.ColorHex("#ECEEF2")
-	lineClr   = uimath.ColorHex("#DCDFE5")
-	textMain  = uimath.ColorHex("#1F2329")
-	textMuted = uimath.ColorHex("#646A73")
-	greenClr  = uimath.ColorHex("#18A058")
-	redClr    = uimath.ColorHex("#D03050")
 )
 
 // Controller owns the widget tree and the view state. All widget access runs
@@ -86,8 +83,20 @@ type Controller struct {
 	filterTun   *widget.Button
 	replayBtn   *widget.Button
 	exportBtn   *widget.Button
-	textView    *widget.PlainTextView
-	hexView     *widget.HexView
+	// Proxyman-style chrome: Favorites sidebar, Request/Response pane tab
+	// strips and the hairlines that separate the three regions.
+	sidebarTitle   *widget.Text
+	sidebarSaved   *widget.Text
+	sidebarAll     *widget.Button
+	sidebarPin     *widget.Button
+	sidebarDomains *widget.Button
+	reqTabsText    *widget.Text
+	respTabsText   *widget.Text
+	sideDivider    *widget.Div
+	listDivider    *widget.Div
+	paneDivider    *widget.Div
+	textView       *widget.PlainTextView
+	hexView        *widget.HexView
 
 	// Replay editor: specify any captured session by #ID, then edit every
 	// part of the request before sending it as a new replay session.
@@ -189,6 +198,8 @@ type Controller struct {
 	// descKey guards the Descriptions item rebuild: updateDetail runs on every
 	// frame, but the key/value pairs only change with the selected record.
 	descKey string
+	// reqKey guards the Request pane's header table rebuild.
+	reqKey string
 }
 
 // New builds the App's widget tree from the declarative HTML+CSS frame and
@@ -214,10 +225,7 @@ func NewFrom(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	store *capture.Store, proxy *capture.Proxy, f *frameSkeleton) *Controller {
 
-	cfg.BgColor = bgSurface
-	cfg.TextColor = textMain
-	cfg.BorderColor = lineClr
-	cfg.FocusBorderColor = uimath.ColorHex("#0052D9")
+	applyTheme(cfg)
 
 	type container interface{ AppendChild(widget.Widget) }
 	parent, ok := root.(container)
@@ -249,10 +257,25 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.toolbarBg = f.toolbar
 	c.detailBg = f.detail
 	c.statusBg = f.status
+	c.statusBg.SetBgColor(bgStatus)
 	c.divider = widget.NewDiv(tree, cfg)
 	c.divider.SetBgColor(lineClr)
 	absolute(c.divider)
 	parent.AppendChild(c.divider)
+	for _, d := range []*widget.Div{
+		widget.NewDiv(tree, cfg), widget.NewDiv(tree, cfg), widget.NewDiv(tree, cfg),
+	} {
+		d.SetBgColor(lineClr)
+		absolute(d)
+		parent.AppendChild(d)
+		if c.sideDivider == nil {
+			c.sideDivider = d
+		} else if c.listDivider == nil {
+			c.listDivider = d
+		} else {
+			c.paneDivider = d
+		}
+	}
 
 	c.title = widget.NewText(tree, "Proxyware", cfg)
 	c.title.SetFontSize(16)
@@ -272,6 +295,25 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.hintText = widget.NewText(tree, "", cfg)
 	c.hintText.SetFontSize(12)
 	c.hintText.SetColor(textMuted)
+
+	c.sidebarTitle = widget.NewText(tree, "Favorites", cfg)
+	c.sidebarTitle.SetFontSize(12)
+	c.sidebarTitle.SetColor(textMain)
+	c.sidebarSaved = widget.NewText(tree, "Saved", cfg)
+	c.sidebarSaved.SetFontSize(12)
+	c.sidebarSaved.SetColor(textMuted)
+	c.sidebarAll = widget.NewButton(tree, "All", cfg)
+	c.sidebarPin = widget.NewButton(tree, "Pin", cfg)
+	c.sidebarDomains = widget.NewButton(tree, "Domains", cfg)
+	c.sidebarAll.OnClick(func() { c.setQuick("") })
+	c.sidebarPin.OnClick(func() { c.setQuery("is:pinned") })
+	c.sidebarDomains.OnClick(func() { c.setView("hosts") })
+	c.reqTabsText = widget.NewText(tree, "Header   Query   Body   Raw   Summary   +", cfg)
+	c.reqTabsText.SetFontSize(12)
+	c.reqTabsText.SetColor(textMuted)
+	c.respTabsText = widget.NewText(tree, "Header   Body   Raw   Treeview   +", cfg)
+	c.respTabsText.SetFontSize(12)
+	c.respTabsText.SetColor(textMuted)
 
 	c.toggleBtn = widget.NewButton(tree, "暂停抓包", cfg)
 	c.clearBtn = widget.NewButton(tree, "清空", cfg)
@@ -374,6 +416,8 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		c.filterAll, c.filterErr, c.filterTun, c.replayBtn, c.exportBtn, c.hintText,
 		c.table, c.reqTab, c.respTab,
 		c.metaText, c.metricsText, c.textView, c.hexView, c.statusText,
+		c.sidebarTitle, c.sidebarSaved, c.sidebarAll, c.sidebarPin, c.sidebarDomains,
+		c.reqTabsText, c.respTabsText,
 	} {
 		absolute(w)
 		parent.AppendChild(w)
@@ -384,6 +428,10 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	}
 
 	c.initExtras(parent)
+	// Chrome widgets participate in the same real-frame width guards as the
+	// feature widgets, so a long sidebar label cannot silently clip.
+	c.ex.all = append(c.ex.all, c.sidebarTitle, c.sidebarSaved,
+		c.sidebarAll, c.sidebarPin, c.sidebarDomains, c.reqTabsText, c.respTabsText)
 	c.wire()
 	c.updateTabs()
 	c.refresh()
@@ -1138,7 +1186,7 @@ drained:
 // virtualised views, floating overlays and the replay form. This is the same
 // PostLayout pattern the UI library's cmd/game uses for its window manager.
 func (c *Controller) place(w, h float32) {
-	ratio := float32(0.60)
+	ratio := float32(0.48)
 	if c.ex != nil {
 		ratio = c.ex.splitRatio
 	}
@@ -1146,110 +1194,144 @@ func (c *Controller) place(w, h float32) {
 		c.frame.layout(c.tree, c.root, w, h, c.cfg, ratio)
 	}
 	m := c.frame.metrics(w, h)
-	leftW := m.leftW
 	bodyTop, bodyH := m.bodyTop, m.bodyH
 	statusTop, statusH := m.statusTop, m.statusH
-	if bodyH < 100 {
-		bodyH = 100
-	}
+	listX, listY, listH := m.formX, m.listY, m.listH
+	dx, dw := m.formX, m.formW
+	detailY, detailH := m.formY, m.formH
+	paneW := (dw - 1) / 2
+	respX := dx + paneW + 1
+	split := c.splitPanesActive()
 
 	c.set(c.root, 0, 0, w, h)
-	// toolbarBg / detailBg / statusBg are CSS-owned; only the 1px divider is
-	// a programmatic overlay, pinned to the CSS-computed body top.
+	// toolbarBg / detailBg / statusBg are CSS-owned; the hairlines are
+	// programmatic overlays aligned to the CSS-computed region edges.
 	c.set(c.divider, 0, bodyTop-1, w, 1)
+	c.set(c.sideDivider, m.sidebarW-1, bodyTop, 1, bodyH)
+	// Tool views and the replay form reclaim the whole main column; the
+	// Favorites sidebar stays put, but the session table gives way so a
+	// dense view (Stats' five button rows) has the height it was built for.
+	extrasY, extrasH := detailY, detailH
+	if !split {
+		extrasY = m.bodyTop + paneTabH
+		extrasH = m.bodyTop + m.bodyH - extrasY
+		c.set(c.table, 0, 0, 0, 0)
+		c.set(c.listDivider, 0, 0, 0, 0)
+	} else {
+		c.set(c.table, listX, listY, m.leftW, listH)
+		c.set(c.listDivider, listX, listY+listH-1, w-listX, 1)
+	}
+	if split {
+		c.set(c.paneDivider, respX-1, detailY-paneTabH, 1, detailH+paneTabH)
+	} else {
+		c.set(c.paneDivider, 0, 0, 0, 0)
+	}
 
 	const (
-		searchW  = 244.0
+		searchW  = 200.0
 		testW    = 96.0
 		clearW   = 72.0
-		toggleW  = 100.0
-		btnH     = 32.0
-		gap      = 8.0
-		padRight = 16.0
+		toggleW  = 96.0
+		btnH     = 26.0
+		gap      = 6.0
+		padRight = 12.0
 	)
 	x := w - padRight - searchW
-	c.set(c.search, x, 10, searchW, btnH)
+	c.set(c.search, x, 5, searchW, btnH)
 	x -= gap + testW
-	c.set(c.testBtn, x, 10, testW, btnH)
+	c.set(c.testBtn, x, 5, testW, btnH)
 	x -= gap + clearW
-	c.set(c.clearBtn, x, 10, clearW, btnH)
+	c.set(c.clearBtn, x, 5, clearW, btnH)
 	x -= gap + toggleW
-	c.set(c.toggleBtn, x, 10, toggleW, btnH)
+	c.set(c.toggleBtn, x, 5, toggleW, btnH)
 
-	c.set(c.title, 16, 12, 150, 28)
-	stateW := x - 12 - 176
-	if stateW < 120 {
-		stateW = 120
+	c.set(c.title, 12, 6, 120, 24)
+	// Proxyman puts the listening badge in the middle of the window bar.
+	stateX := w * 0.34
+	stateW := x - stateX - 12
+	if stateW < 180 {
+		stateW = 180
 	}
-	c.set(c.stateText, 176, 15, stateW, 22)
+	c.set(c.stateText, stateX, 8, stateW, 22)
 
-	// Second toolbar row: quick filters on the left, actions on the right.
-	row2Y := float32(46)
-	c.set(c.filterAll, 16, row2Y, 64, 28)
-	c.set(c.filterErr, 86, row2Y, 80, 28)
-	c.set(c.filterTun, 172, row2Y, 64, 28)
+	// Second toolbar row: quick filters on the left, view/range/action
+	// controls on the right. The 248pt boundary matches computeRangeGeom.
+	row2Y := toolbarRow
+	c.set(c.filterAll, 12, row2Y+3, 56, 24)
+	c.set(c.filterErr, 74, row2Y+3, 72, 24)
+	c.set(c.filterTun, 152, row2Y+3, 56, 24)
 	rx := w - padRight - 80
-	c.set(c.exportBtn, rx, row2Y, 80, 28)
+	c.set(c.exportBtn, rx, row2Y+3, 80, 24)
 	rx -= gap + 80
-	c.set(c.replayBtn, rx, row2Y, 80, 28)
-	// The range sliders share this row with the hint. Below ~120px the hint
-	// would only show a clipped fragment, so it yields the space completely.
+	c.set(c.replayBtn, rx, row2Y+3, 80, 24)
 	hintW := c.placeRanges(rx, row2Y)
 	if hintW < 120 {
 		hintW = 0
 	}
 	c.set(c.hintText, 248, row2Y+5, hintW, 22)
 
-	c.set(c.table, 0, bodyTop, leftW, bodyH)
+	// Favorites sidebar, spanning the whole body like Proxyman's source list.
+	c.set(c.sidebarTitle, 12, bodyTop+10, m.sidebarW-24, 22)
+	c.set(c.sidebarSaved, 12, bodyTop+38, m.sidebarW-24, 22)
+	c.set(c.sidebarAll, 12, bodyTop+64, m.sidebarW-24, 26)
+	c.set(c.sidebarPin, 12, bodyTop+96, m.sidebarW-24, 26)
+	c.set(c.sidebarDomains, 12, bodyTop+128, m.sidebarW-24, 26)
 
-	// The inspector content rectangle (including the replay form) is the CSS
-	// #frame-form box; the old +14 / +136 / -146 magic numbers are now margins.
-	dx, dw := m.formX, m.formW
-	detailY, detailH := m.formY, m.formH
-	if dw < 200 {
-		dw = 200
+	c.set(c.statusText, 12, statusTop+4, w-24, statusH-8)
+
+	// Pane tab strips. The shared view tabs occupy the strip above the
+	// inspector; the two pane labels and their header hints sit on the first
+	// row of the Request / Response panes.
+	if split {
+		// Tabs draws its active underline 2pt above the strip bottom, so the
+		// pane labels start 4pt lower to keep the blue rule off their caps.
+		c.set(c.respTab, respX, detailY+4, 104, 24)
+		c.set(c.respTabsText, respX+112, detailY+7, paneW-116, 20)
+		c.set(c.metaText, respX, detailY+30, paneW, 20)
+		c.set(c.metricsText, respX, detailY+52, paneW, 20)
+		c.set(c.reqTab, dx, detailY+4, 92, 24)
+		c.set(c.reqTabsText, dx+100, detailY+7, paneW-104, 20)
+	} else {
+		for _, wgt := range []widget.Widget{c.reqTab, c.respTab,
+			c.reqTabsText, c.respTabsText, c.metaText, c.metricsText} {
+			c.set(wgt, 0, 0, 0, 0)
+		}
 	}
-	if detailH < 80 {
-		detailH = 80
-	}
-	c.set(c.reqTab, dx, bodyTop+8, 100, 28)
-	c.set(c.respTab, dx+106, bodyTop+8, 100, 28)
-	c.set(c.metaText, dx, bodyTop+84, dw, 22)
-	c.set(c.metricsText, dx, bodyTop+108, dw, 22)
-	// The structured key/value panel sits at the bottom of the inspector,
-	// below the body, so it never covers the request/response tabs or the two
-	// info-header lines. Only Text/Hex with a selected session show it.
+
+	// The structured key/value panel sits at the bottom of the Response
+	// pane; the Request pane gets its own Key/Value header table.
 	descH := float32(0)
-	if c.descVisible() {
+	if c.descVisible() && split {
 		descH = descPanelH
 	}
-	contentH := detailH - descH
+	inspectorX, inspectorW := dx, dw
+	inspectorY := detailY
+	if split {
+		inspectorX, inspectorW = respX, paneW
+		inspectorY = detailY + paneHeaderH
+	}
+	contentH := detailY + detailH - inspectorY - descH
 	if descH > 0 {
 		contentH -= 8
 	}
 	if contentH < 80 {
-		contentH, descH = detailH, 0
-	}
-	// The find bar owns the first rows of the Text/Hex inspector; shifting
-	// both surfaces (and the descriptions panel below) keeps their content
-	// from sitting under the input and buttons.
-	inspectorY, inspectorH := detailY, contentH
-	if c.findBarActive() {
-		inspectorY += findBarH
-		inspectorH -= findBarH
+		contentH, descH = detailY+detailH-inspectorY, 0
 	}
 	// Only the active inspector gets real bounds; the other one returns early
 	// from Draw because Bounds().IsEmpty().
 	switch c.view {
 	case "hex":
-		c.set(c.hexView, dx, inspectorY, dw, inspectorH)
+		c.set(c.hexView, inspectorX, inspectorY, inspectorW, contentH)
 		c.set(c.textView, 0, 0, 0, 0)
 	case "replay":
 		c.set(c.hexView, 0, 0, 0, 0)
 		c.set(c.textView, 0, 0, 0, 0)
-		c.placeReplay(dx, detailY, dw, contentH)
+		// The bottom-right 320pt is the toast gutter; the replay form
+		// stops before it so a transient notification cannot cover a
+		// field the operator is editing.
+		c.placeReplay(dx, extrasY, dw-320, extrasH)
 	case "text":
-		c.set(c.textView, dx, inspectorY, dw, inspectorH)
+		c.set(c.textView, inspectorX, inspectorY, inspectorW, contentH)
 		c.set(c.hexView, 0, 0, 0, 0)
 	default:
 		// diff / stats / hosts own the detail rectangle themselves.
@@ -1258,9 +1340,16 @@ func (c *Controller) place(w, h float32) {
 	}
 	if c.frame != nil && c.frame.desc != nil {
 		if descH > 0 {
-			c.set(c.frame.desc, dx, detailY+contentH+8, dw, descH)
+			c.set(c.frame.desc, inspectorX, detailY+detailH-descH, inspectorW, descH)
 		} else {
 			c.set(c.frame.desc, 0, 0, 0, 0)
+		}
+	}
+	if c.frame != nil && c.frame.reqDesc != nil {
+		if split {
+			c.set(c.frame.reqDesc, dx+8, detailY+28, paneW-16, detailH-28)
+		} else {
+			c.set(c.frame.reqDesc, 0, 0, 0, 0)
 		}
 	}
 	if c.view != "replay" {
@@ -1268,11 +1357,16 @@ func (c *Controller) place(w, h float32) {
 			c.set(w, 0, 0, 0, 0)
 		}
 	}
-
-	c.set(c.statusText, 16, statusTop+6, w-32, statusH-8)
 	if c.ex != nil {
-		c.placeExtras(w, h, leftW, dx, dw, detailY, detailH, m)
+		c.placeExtras(w, h, m.leftW, dx, dw, extrasY, extrasH, m)
 	}
+}
+
+// splitPanesActive is true for the default Proxyman-style inspector, where
+// Request and Response are shown side by side. Tool views and the replay
+// form reclaim the whole inspector rectangle.
+func (c *Controller) splitPanesActive() bool {
+	return c.view == "text" || c.view == "hex"
 }
 
 // placeReplay lays out the editable request form inside the inspector pane.
@@ -1644,7 +1738,10 @@ func (c *Controller) updateState() {
 	}
 	if c.proxy.Running() {
 		c.toggleBtn.SetContent("暂停抓包")
-		c.stateText.SetText("● 运行中 · " + c.proxy.ListenAddr())
+		// Proxyman puts a green "Listening on <addr>" badge in the middle
+		// of the window bar; keep the running word at the front so the
+		// important state survives if a narrow window clips the tail.
+		c.stateText.SetText("● 运行中 · Listening on " + c.proxy.ListenAddr())
 		c.stateText.SetColor(greenClr)
 	} else {
 		c.toggleBtn.SetContent("开始抓包")
@@ -1786,6 +1883,7 @@ func (c *Controller) updateDetail() {
 	// Every early return (no selection, replay editor, aggregate views) must
 	// leave the structured panel in the right state too.
 	defer c.syncDescriptions()
+	defer c.syncRequestHeaders()
 	key := c.detailKey()
 	if key == c.loadedKey {
 		return

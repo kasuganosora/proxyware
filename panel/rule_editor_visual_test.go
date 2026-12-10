@@ -58,6 +58,7 @@ func TestRuleEditorRealFrame(t *testing.T) {
 	// Open the editor and lay out again, exactly as the next GUI frame would.
 	clickButton(t, c, c.ex.ruleNew.ElementID())
 	c.Layout(env.tree, root, float32(env.width), float32(env.height))
+	m := c.frame.metrics(float32(env.width), float32(env.height))
 	table := env.tree.Get(c.ex.rulesTable.ElementID()).Layout().Bounds
 	if table.Width != 0 || table.Height != 0 {
 		t.Errorf("rules table still occupies %.0fx%.0f while the editor is open", table.Width, table.Height)
@@ -72,7 +73,7 @@ func TestRuleEditorRealFrame(t *testing.T) {
 		if b.Width <= 0 || b.Height <= 0 {
 			t.Errorf("%s has empty bounds in editor mode", name)
 		}
-		if b.X+b.Width > 782+484 {
+		if b.X+b.Width > m.formX+m.formW+1 {
 			t.Errorf("%s overflows the detail column", name)
 		}
 	}

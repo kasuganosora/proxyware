@@ -149,12 +149,19 @@ func TestFindBarLayoutAndHiding(t *testing.T) {
 		}
 	}
 	text := c.tree.Get(c.textView.ElementID()).Layout().Bounds
-	if text.Y != m.formY+findBarH {
-		t.Errorf("text inspector was not shifted below the find bar: %+v", text)
+	// The find bar lives on the right half of the inspector tab strip, so
+	// the body inspector starts right after the pane header with no extra
+	// find-bar inset.
+	if text.Y != m.formY+paneHeaderH {
+		t.Errorf("text inspector was not placed below the pane header: %+v", text)
 	}
+	tabs := c.tree.Get(c.ex.viewTabs.ElementID()).Layout().Bounds
 	for _, w := range widgets {
 		b := c.tree.Get(w.ElementID()).Layout().Bounds
-		if b.Y+b.Height > text.Y {
+		if b.X < tabs.X+tabs.Width {
+			t.Errorf("find control overlaps the view tabs: %+v vs %+v", b, tabs)
+		}
+		if b.Y+b.Height > m.formY {
 			t.Errorf("find control dips into the inspector: %+v", b)
 		}
 	}

@@ -167,7 +167,11 @@ func TestAllViewsFitTextAndButtonLabels(t *testing.T) {
 		c.Layout(env.tree, root, 1280, 800)
 		all := append([]widget.Widget{}, c.ex.all...)
 		all = append(all, c.statusText, c.stateText, c.hintText,
-			c.metaText, c.metricsText, c.title)
+			c.metaText, c.metricsText, c.title,
+			// Window-bar buttons were missing from the original guard, so
+			// "自测请求" silently clipped to "自测..." in a real frame.
+			c.toggleBtn, c.clearBtn, c.testBtn, c.replayBtn, c.exportBtn,
+			c.filterAll, c.filterErr, c.filterTun, c.reqTab, c.respTab)
 		for _, w := range all {
 			if w == nil {
 				continue

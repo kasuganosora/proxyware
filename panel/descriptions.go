@@ -77,3 +77,48 @@ func shortStatusLabel(r *capture.Record) string {
 	}
 	return label
 }
+
+// syncRequestHeaders fills the left pane's Key/Value table from the selected
+// session's request headers. Descriptions.Draw uses a 36pt title band and
+// 36pt rows, so only the rows that actually fit are handed to the widget;
+// the value and label columns are clipped to their measured budgets.
+func (c *Controller) syncRequestHeaders() {
+	d := c.frame.reqDesc
+	if d == nil {
+		return
+	}
+	if !c.splitPanesActive() || c.selected < 0 || c.selected >= len(c.records) {
+		if c.reqKey != "" {
+			d.ClearItems()
+			c.reqKey = ""
+		}
+		return
+	}
+	r := &c.records[c.selected]
+	b := d.Bounds()
+	if b.Width <= 0 || b.Height <= 0 {
+		return
+	}
+	colW := b.Width / float32(d.Columns())
+	labelW := colW*0.4 - c.cfg.SpaceSM*2
+	valueW := colW - colW*0.4 - c.cfg.SpaceSM*2
+	rows := int((b.Height - 36) / 36)
+	if rows < 0 {
+		rows = 0
+	}
+	key := fmt.Sprintf("%d|%d|%v|%.0f|%d", r.ID, len(r.ReqHeaders), r.ReqHeaders, valueW, rows)
+	if key == c.reqKey {
+		return
+	}
+	c.reqKey = key
+	d.ClearItems()
+	for i, h := range r.ReqHeaders {
+		if i >= rows {
+			break
+		}
+		d.AddItem(widget.DescriptionItem{
+			Label: c.fitText(h.Key, labelW, c.cfg.FontSizeSm),
+			Value: c.fitText(h.Value, valueW, c.cfg.FontSizeSm),
+		})
+	}
+}

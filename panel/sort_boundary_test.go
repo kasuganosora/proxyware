@@ -114,9 +114,10 @@ func TestStatusSortKeepsNumericCodesBeforeLabels(t *testing.T) {
 // OnSortChange → refresh → SetRows. The last step must win.
 func TestHeaderClickProducesNumericOrder(t *testing.T) {
 	c := sortFixture(t)
-	// Size column starts at 768-96=672; click its header centre.
+	// The size column is the last 96pt of the CSS-computed table bounds.
+	b := c.table.Bounds()
 	core.NewDispatcher(c.tree).Dispatch(c.table.ElementID(), &event.Event{
-		Type: event.MouseClick, GlobalX: 720, GlobalY: 84 + 16,
+		Type: event.MouseClick, GlobalX: b.X + b.Width - 48, GlobalY: b.Y + 12,
 	})
 	if c.ex.sortKey != "size" {
 		t.Fatalf("header click sorted %q instead of the size column", c.ex.sortKey)

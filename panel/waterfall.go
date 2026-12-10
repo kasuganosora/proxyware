@@ -28,11 +28,11 @@ var waterfallPhaseColors = []uimath.Color{
 	uimath.ColorHex("#8B5CF6"), // TLS handshake
 	uimath.ColorHex("#00A870"), // send
 	uimath.ColorHex("#F5A623"), // waiting (TTFB)
-	uimath.ColorHex("#0052D9"), // receive
+	blueClr,                    // receive
 }
 
-var waterfallFallbackColor = uimath.ColorHex("#646A73")
-var waterfallSelectedColor = uimath.ColorHex("#0052D9")
+var waterfallFallbackColor = uimath.ColorHex("#8A8F98")
+var waterfallSelectedColor = blueClr
 
 func waterfallPhases(r *capture.Record) ([]float64, float64) {
 	if t := r.Timing; t != nil {

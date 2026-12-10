@@ -137,7 +137,10 @@ func TestDescriptionsSitsBelowInfoHeader(t *testing.T) {
 	if desc.Y+desc.Height > 800-statusH {
 		t.Errorf("descriptions bottom %.0f reaches into the status bar", desc.Y+desc.Height)
 	}
-	if body.Height < 300 {
+	// Proxyman's two-pane inspector is shorter than the old single column;
+	// the Response body still needs a usable viewport after the tab row,
+	// the info lines, the find bar and the summary panel.
+	if body.Height < 80 {
 		t.Errorf("body shrank too much: %.0f", body.Height)
 	}
 	if !c.descVisible() {
@@ -241,7 +244,7 @@ func TestRangeToolbarGeometry(t *testing.T) {
 		"size label":     {label2.X, label2.Y, label2.Width, label2.Height},
 		"size track":     {track2.X, track2.Y, track2.Width, track2.Height},
 	} {
-		if b.y < 46 || b.y+b.h > toolbarH {
+		if b.y < toolbarRow || b.y+b.h > toolbarH {
 			t.Errorf("%s y=%.0f h=%.0f escapes the toolbar row", name, b.y, b.h)
 		}
 		if b.x < 248 {
