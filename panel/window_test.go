@@ -546,7 +546,9 @@ func TestCSSFrameDrivesMainLayout(t *testing.T) {
 		{"status", dimsOf(tree, c.frame.status), frameDims{0, 772, 1280, 28}},
 		{"table follows CSS body", dimsOf(tree, c.table), frameDims{0, 84, 768, 688}},
 		{"inspector form box", dimsOf(tree, c.frame.form), frameDims{782, 220, 484, 542}},
-		{"text view follows form box", dimsOf(tree, c.textView), frameDims{782, 220, 484, 542}},
+		// The find bar owns the first findBarH of the CSS form box; the body
+		// inspector is shifted by exactly that much and loses the same height.
+		{"text view below find bar", dimsOf(tree, c.textView), frameDims{782, 220 + findBarH, 484, 542 - findBarH}},
 	}
 	for _, ck := range checks {
 		near(t, ck.name+" X", ck.got.x, ck.want.x)

@@ -502,6 +502,10 @@ func (c *Controller) setView(v string) {
 	c.cancelEditor()
 	c.updateTabs()
 	c.updateDetail()
+	// updateDetail loads the Text/Hex content, so the find bar can only be
+	// re-applied afterwards: running it first would search a stale buffer
+	// and SetData/SetText would immediately discard the highlights.
+	c.syncFindForView()
 	c.refreshExtras()
 	// Opening the editor for the first time should not show an empty form:
 	// prefill it from the selected request, which the user can then specify.
@@ -1186,18 +1190,26 @@ func (c *Controller) place(w, h float32) {
 	if contentH < 80 {
 		contentH, descH = detailH, 0
 	}
+	// The find bar owns the first rows of the Text/Hex inspector; shifting
+	// both surfaces (and the descriptions panel below) keeps their content
+	// from sitting under the input and buttons.
+	inspectorY, inspectorH := detailY, contentH
+	if c.findBarActive() {
+		inspectorY += findBarH
+		inspectorH -= findBarH
+	}
 	// Only the active inspector gets real bounds; the other one returns early
 	// from Draw because Bounds().IsEmpty().
 	switch c.view {
 	case "hex":
-		c.set(c.hexView, dx, detailY, dw, contentH)
+		c.set(c.hexView, dx, inspectorY, dw, inspectorH)
 		c.set(c.textView, 0, 0, 0, 0)
 	case "replay":
 		c.set(c.hexView, 0, 0, 0, 0)
 		c.set(c.textView, 0, 0, 0, 0)
 		c.placeReplay(dx, detailY, dw, contentH)
 	case "text":
-		c.set(c.textView, dx, detailY, dw, contentH)
+		c.set(c.textView, dx, inspectorY, dw, inspectorH)
 		c.set(c.hexView, 0, 0, 0, 0)
 	default:
 		// diff / stats / hosts own the detail rectangle themselves.

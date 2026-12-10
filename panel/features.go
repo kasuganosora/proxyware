@@ -55,6 +55,14 @@ type extras struct {
 	configBtn       *widget.Button
 	configExportBtn *widget.Button
 	configImportBtn *widget.Button
+	// Inspector find bar: the ui library already has text and byte search;
+	// Proxyware only needed to surface it for the Text and Hex views.
+	findInput  *widget.Input
+	findNext   *widget.Button
+	findPrev   *widget.Button
+	findClear  *widget.Button
+	findInfo   *widget.Text
+	findActive bool // last search was on the text view, not the hex view
 	// Sequence / waterfall view: one read-only PlainTextView whose coloured
 	// runs are the real httptrace phase breakdown of each visible session.
 	waterfall       *widget.PlainTextView
@@ -222,6 +230,20 @@ func (c *Controller) initExtras(parent appendable) {
 	e.kernelStateText2 = widget.NewText(tree, "", cfg)
 	e.kernelStateText2.SetFontSize(12)
 	e.kernelStateText2.SetColor(textMuted)
+	e.findInput = widget.NewInput(tree, cfg)
+	e.findInput.SetPlaceholder("查找")
+	e.findInput.OnChange(func(v string) { c.runFind(v) })
+	e.findNext = widget.NewButton(tree, "下一个", cfg)
+	e.findNext.OnClick(c.FindNext)
+	e.findPrev = widget.NewButton(tree, "上一个", cfg)
+	e.findPrev.OnClick(c.FindPrev)
+	e.findClear = widget.NewButton(tree, "清除", cfg)
+	e.findClear.OnClick(c.ClearFind)
+	e.findInfo = widget.NewText(tree, "", cfg)
+	e.findInfo.SetFontSize(12)
+	e.findInfo.SetColor(textMuted)
+	c.textView.OnFindMatch(c.setFindStatus)
+	c.hexView.OnFindMatch(c.setFindStatus)
 	e.waterfallSpans = make(map[int][]widget.PlainTextSpan)
 	e.waterfall = widget.NewPlainTextView(tree, cfg)
 	e.waterfall.SetShowLineNumbers(false)
@@ -381,6 +403,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.waterfall, e.waterfallInfo,
+		e.findInput, e.findNext, e.findPrev, e.findClear, e.findInfo,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
@@ -876,12 +899,22 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.configBtn, e.configExportBtn, e.configImportBtn,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.waterfall, e.waterfallInfo,
+		e.findInput, e.findNext, e.findPrev, e.findClear, e.findInfo,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor, e.kernelEditorInfo,
 		e.kernelSave, e.kernelCancel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
 		e.breakRulesBtn,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop)
+	if c.findBarActive() {
+		c.set(e.findInput, dx, detailY, 164, 28)
+		c.set(e.findNext, dx+172, detailY, 72, 28)
+		c.set(e.findPrev, dx+252, detailY, 72, 28)
+		c.set(e.findInfo, dx+332, detailY+4, 76, 22)
+		// 清除 needs two CJK glyphs plus the Button's SpaceMD*2 padding;
+		// 48pt ellipsised the label in the real Metal frame.
+		c.set(e.findClear, dx+416, detailY, 64, 28)
+	}
 	// Both the rules and the paused view can own the same JSON editor widgets.
 	placeEditor := func() {
 		c.set(e.ruleEditorInfo, dx, detailY, dw, 22)
