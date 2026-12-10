@@ -29,7 +29,7 @@ type toolsDoc struct {
 }
 
 const (
-	mitmHostsHint = `{"allow":["example.com"],"bypass":["bank.example.com"]} · 空 allow = 解密全部`
+	mitmHostsHint = `{"allow":["*.example.com"],"bypass":["bank.*"]}`
 	annotateHint  = `{"note":"重点排查","tags":["重点","retry"]} · 作用于当前选中会话`
 	toolsHint     = `{"no_caching":true,"block_cookies":true} · 作用于后续所有会话`
 	// The info caption has a ~242pt budget at 2x DPI; a field list here was
@@ -47,7 +47,9 @@ func (c *Controller) openKernelEditor(mode string) {
 	case "mitm-hosts":
 		allow, bypass := c.proxy.MITMHosts()
 		doc = mitmHostsDoc{Allow: allow, Bypass: bypass}
-		e.kernelEditorInfo.SetText("解密范围 JSON · bypass 优先于 allow")
+		// ~242px usable at 2x DPI; the old caption needed 279px and was
+		// clipped mid-word in the real frame.
+		e.kernelEditorInfo.SetText("解密范围 · 支持通配符")
 	case "tools":
 		doc = toolsDoc{NoCaching: c.proxy.NoCaching(), BlockCookies: c.proxy.BlockCookies()}
 		e.kernelEditorInfo.SetText("网络工具 JSON · 无缓存 / 屏蔽 Cookie")

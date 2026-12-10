@@ -102,7 +102,7 @@ func (p *Proxy) shouldMITM(authority string) bool {
 	}
 	host := strings.ToLower(hostOnly(authority))
 	for _, b := range bypass {
-		if b != "" && strings.Contains(host, b) {
+		if mitmHostMatches(host, b) {
 			return false
 		}
 	}
@@ -110,11 +110,59 @@ func (p *Proxy) shouldMITM(authority string) bool {
 		return true
 	}
 	for _, a := range allow {
-		if a != "" && strings.Contains(host, a) {
+		if mitmHostMatches(host, a) {
 			return true
 		}
 	}
 	return false
+}
+
+// mitmHostMatches keeps the long-standing substring behaviour for plain
+// entries ("example" matches api.example.com) and adds the wildcard forms
+// people actually configure in Proxyman/Charles: "*.example.com" for
+// subdomains only, "api.*" for a prefix, and "*segment*" for a glob.
+// Entries are already lowercased and trimmed by SetMITMHosts.
+func mitmHostMatches(host, pattern string) bool {
+	if pattern == "" {
+		return false
+	}
+	if !strings.Contains(pattern, "*") {
+		return strings.Contains(host, pattern)
+	}
+	anchoredStart := !strings.HasPrefix(pattern, "*")
+	anchoredEnd := !strings.HasSuffix(pattern, "*")
+	parts := strings.Split(pattern, "*")
+	pos := 0
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		if i == 0 && anchoredStart {
+			if !strings.HasPrefix(host, part) {
+				return false
+			}
+			pos = len(part)
+			continue
+		}
+		idx := strings.Index(host[pos:], part)
+		if idx < 0 {
+			return false
+		}
+		pos += idx + len(part)
+	}
+	if anchoredEnd {
+		last := ""
+		for i := len(parts) - 1; i >= 0; i-- {
+			if parts[i] != "" {
+				last = parts[i]
+				break
+			}
+		}
+		if last != "" && !strings.HasSuffix(host, last) {
+			return false
+		}
+	}
+	return true
 }
 
 func lowerStrings(in []string) []string {
