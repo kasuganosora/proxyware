@@ -9,7 +9,6 @@ import (
 	"time"
 
 	localcapture "proxyware/capture"
-
 )
 
 // The toolbar start/stop toggle is the operator path that used to kill all

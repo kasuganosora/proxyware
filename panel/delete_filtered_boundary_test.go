@@ -75,4 +75,3 @@ func TestDeleteFilteredRefusesToClearWithoutAFilter(t *testing.T) {
 		t.Fatalf("feedback = %q", msg)
 	}
 }
-

@@ -45,7 +45,7 @@ func spoolRecord(t *testing.T, dir string, full []byte) *localcapture.Record {
 	t.Helper()
 	return &localcapture.Record{
 		Method: "GET", Host: "big.example.com", Path: "/blob", Status: "200",
-		RespRaw: append([]byte(nil), full[:localcapture.MaxBodyBytes]...),
+		RespRaw:   append([]byte(nil), full[:localcapture.MaxBodyBytes]...),
 		RespTrunc: true, RespSize: len(full), BodyPath: spoolFile(t, dir, full),
 	}
 }

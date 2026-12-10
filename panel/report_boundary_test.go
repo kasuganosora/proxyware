@@ -11,8 +11,8 @@ import (
 
 	"github.com/kasuganosora/ui/core"
 	"github.com/kasuganosora/ui/event"
-	imagecapture "github.com/kasuganosora/ui/render/capture"
 	uimath "github.com/kasuganosora/ui/math"
+	imagecapture "github.com/kasuganosora/ui/render/capture"
 	"github.com/kasuganosora/ui/widget"
 )
 
