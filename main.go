@@ -48,6 +48,7 @@ func main() {
 	checkDiff := flag.String("diff", "", "配合 -check：打印两个会话 #ID 的结构化差异（如 1,2）")
 	checkDelete := flag.String("delete-matching", "", "配合 -check：按结构化查询删除会话")
 	checkFlush := flag.Bool("flush-autosave", false, "配合 -check：立即写出自动保存快照")
+	checkTiming := flag.Bool("timing", false, "配合 -check：打印每条会话的 DNS/TCP/TLS/TTFB 分阶段耗时")
 	caPEM := flag.String("ca-pem", "", "把本地 CA 证书 PEM 写入该文件（需 -mitm）")
 
 	// TLS interception is opt-in: it requires the operator to trust a local
@@ -170,6 +171,7 @@ func main() {
 			ReportCSV: *reportCSV, ReportMD: *reportMD,
 			Filter: *checkFilter, Diff: *checkDiff,
 			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
+			Timing: *checkTiming,
 		}))
 	}
 
@@ -413,6 +415,7 @@ type replayOptions struct {
 	Diff           string
 	DeleteMatching string
 	FlushAutoSave  bool
+	Timing         bool
 }
 
 func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) int {
@@ -438,6 +441,9 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 		fmt.Fprintf(os.Stderr, "错误：抓包数量不足（得到 %d，至少需要 %d），代理链路可能不完整\n",
 			len(records), minRecords)
 		return 1
+	}
+	if opts.Timing {
+		fmt.Print(timingTable(records))
 	}
 	if opts.Filter != "" {
 		if code := printFilteredSessions(records, opts.Filter); code != 0 {
@@ -482,6 +488,26 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 			store.AutoSavePath(), store.AutoSaveWrites())
 	}
 	return 0
+}
+
+// timingTable renders the real httptrace phases for headless diagnostics.
+// Sessions without a trace (tunnels, rule responses) are marked explicitly.
+func timingTable(records []capture.Record) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%-4s %-9s %-9s %-9s %-9s %-9s %-9s %s\n",
+		"#", "DNS", "TCP", "TLS", "发送", "等待", "接收", "首字节")
+	for i := range records {
+		r := &records[i]
+		t := r.Timing
+		if t == nil {
+			fmt.Fprintf(&b, "%-4d %s\n", r.ID, "无分阶段耗时（隧道 / 本地规则响应 / 旧导入）")
+			continue
+		}
+		fmt.Fprintf(&b, "%-4d %-9.1f %-9.1f %-9.1f %-9.1f %-9.1f %-9.1f %.1f ms%s\n",
+			r.ID, t.DNS, t.Connect, t.TLS, t.Send, t.Wait, t.Receive, t.TTFB(),
+			map[bool]string{true: "  (复用连接)"}[t.Reused])
+	}
+	return b.String()
 }
 
 // printFilteredSessions uses FilterRecords for the result set and checks every
