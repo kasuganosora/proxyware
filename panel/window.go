@@ -358,7 +358,8 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		{ColKey: "method", Title: "方法", Width: 130, Sorter: true},
 		{ColKey: "host", Title: "主机", Width: 190, Ellipsis: true, Sorter: true},
 		{ColKey: "path", Title: "路径", Width: 0, Ellipsis: true, Sorter: true}, // auto = remaining
-		{ColKey: "status", Title: "状态", Width: 120, Align: widget.TableAlignCenter, Sorter: true},
+		{ColKey: "status", Title: "状态", Width: 110, Align: widget.TableAlignCenter, Sorter: true},
+		{ColKey: "duration", Title: "耗时", Width: 84, Align: widget.TableAlignRight, Sorter: true},
 		{ColKey: "size", Title: "大小", Width: 96, Align: widget.TableAlignRight, Sorter: true},
 	}, &tableCfg)
 	c.table.SetRowHeight(rowH)
@@ -1384,6 +1385,7 @@ func (c *Controller) refresh() {
 			r.Host,
 			r.PathLabel(),
 			r.CodeLabel(),
+			r.DurationLabel(),
 			r.ShortSizeLabel(),
 		})
 	}

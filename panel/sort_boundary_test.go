@@ -3,6 +3,7 @@ package panel
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"proxyware/capture"
 
@@ -128,8 +129,55 @@ func TestHeaderClickProducesNumericOrder(t *testing.T) {
 	}
 	rows := c.table.Rows()
 	for ri, idx := range c.visible {
-		if rows[ri][5] != c.records[idx].ShortSizeLabel() {
+		if rows[ri][6] != c.records[idx].ShortSizeLabel() {
 			t.Errorf("row %d size cell is out of sync with c.visible", ri)
 		}
 	}
+}
+
+// The column-index constant used by the menu/clipboard tests must describe
+// the real column order, not a stale snapshot of it.
+func TestSizeColumnIndexMatchesDeclaredColumns(t *testing.T) {
+	c := sortFixture(t)
+	if got := c.table.Columns()[sizeColumnIndex].ColKey; got != "size" {
+		t.Fatalf("sizeColumnIndex %d points at %q", sizeColumnIndex, got)
+	}
+	if got := tableKeys[sizeColumnIndex]; got != "size" {
+		t.Fatalf("tableKeys[%d] = %q", sizeColumnIndex, got)
+	}
+}
+
+// The new duration column is numeric too: "9.0 ms" vs "100 ms" must not be
+// ordered by their display strings.
+func TestDurationColumnSortsByMeasuredDuration(t *testing.T) {
+	c := newKernelController(t)
+	for i, ms := range []int{9, 120, 3, 1500, 40} {
+		c.store.Add(&capture.Record{Method: "GET", Host: "h", RespSize: 10,
+			Duration: time.Duration(ms) * time.Millisecond, Status: "200"})
+		_ = i
+	}
+	c.refresh()
+	c.ex.sortKey, c.ex.sortDesc = "duration", false
+	c.refresh()
+	want := []int{3, 9, 40, 120, 1500}
+	for i, idx := range c.visible {
+		if got := c.records[idx].Duration.Milliseconds(); got != int64(want[i]) {
+			t.Fatalf("duration order = %v ms, want %v", visibleDurations(c), want)
+		}
+	}
+	clickHeader := 588 + 84/2
+	core.NewDispatcher(c.tree).Dispatch(c.table.ElementID(), &event.Event{
+		Type: event.MouseClick, GlobalX: float32(clickHeader), GlobalY: 84 + 16,
+	})
+	if c.ex.sortKey != "duration" {
+		t.Fatalf("header click sorted %q instead of duration", c.ex.sortKey)
+	}
+}
+
+func visibleDurations(c *Controller) []int64 {
+	out := make([]int64, 0, len(c.visible))
+	for _, i := range c.visible {
+		out = append(out, c.records[i].Duration.Milliseconds())
+	}
+	return out
 }

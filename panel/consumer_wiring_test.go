@@ -94,8 +94,8 @@ func TestCopySelectedRowsUsesTableClipboard(t *testing.T) {
 		t.Fatalf("copied %d lines, want 2: %q", len(lines), clip.clipboard)
 	}
 	for i, ln := range lines {
-		if n := len(strings.Split(ln, "\t")); n != 6 {
-			t.Errorf("line %d has %d columns, want 6: %q", i, n, ln)
+		if n := len(strings.Split(ln, "\t")); n != 7 {
+			t.Errorf("line %d has %d columns, want 7: %q", i, n, ln)
 		}
 	}
 	var last string
@@ -106,10 +106,10 @@ func TestCopySelectedRowsUsesTableClipboard(t *testing.T) {
 		t.Errorf("feedback = %q, want the copied row count", last)
 	}
 
-	c.table.SetColumnVisible(5, false)
+	c.table.SetColumnVisible(sizeColumnIndex, false)
 	c.copySelectedRows()
 	for i, ln := range strings.Split(clip.clipboard, "\n") {
-		if n := len(strings.Split(ln, "\t")); n != 5 {
+		if n := len(strings.Split(ln, "\t")); n != 6 {
 			t.Errorf("hidden column leaked into line %d (%d columns): %q", i, n, ln)
 		}
 	}

@@ -235,8 +235,8 @@ func TestRowShapeMatchesColumns(t *testing.T) {
 	c.refresh()
 
 	n := len(c.table.Columns())
-	if n != 6 {
-		t.Fatalf("expected 6 columns, got %d", n)
+	if n != 7 {
+		t.Fatalf("expected 7 columns, got %d", n)
 	}
 	for i, row := range c.table.Rows() {
 		if len(row) != n {
@@ -254,8 +254,8 @@ func TestRowShapeMatchesColumns(t *testing.T) {
 	if row0[4] != "TUNNEL" {
 		t.Errorf("tunnel status = %q, want TUNNEL", row0[4])
 	}
-	if row0[5] != "2K" {
-		t.Errorf("short size = %q, want 2K", row0[5])
+	if row0[6] != "2K" {
+		t.Errorf("short size = %q, want 2K", row0[6])
 	}
 }
 

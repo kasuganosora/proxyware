@@ -551,12 +551,9 @@ func (c *Controller) buildContextMenu() {
 		}
 	})
 	item("屏蔽此路径", func() { c.blockMenuRecordPath() })
-	item("查看 Hex", func() {
-		if i := c.indexOfID(e.menuRecord); i >= 0 {
-			c.selectRecordIndex(i)
-			c.setView("hex")
-		}
-	})
+	// "查看 Hex" used to live here, but the Hex tab is one click away and the
+	// seventh column toggle pushed the menu past the status bar. The same
+	// trade-off already moved the filter actions into the stats view.
 	// The kernel keeps the complete body of a capped response on disk. This
 	// is the only GUI path to it: without this entry the Text/Hex inspectors
 	// can never show more than the 16K preview.
@@ -797,7 +794,12 @@ func (c *Controller) exportSelected() {
 
 // --- sorting --------------------------------------------------------------
 
-var tableKeys = []string{"id", "method", "host", "path", "status", "size"}
+var tableKeys = []string{"id", "method", "host", "path", "status", "duration", "size"}
+
+// sizeColumnIndex is shared by the visibility menu tests and the clipboard
+// parity tests; a guard in sort_boundary_test.go keeps it honest if another
+// column is inserted.
+const sizeColumnIndex = 6
 
 func (c *Controller) cellValue(r *capture.Record, key string) string {
 	switch key {
@@ -811,6 +813,8 @@ func (c *Controller) cellValue(r *capture.Record, key string) string {
 		return r.PathLabel()
 	case "status":
 		return r.CodeLabel()
+	case "duration":
+		return r.DurationLabel()
 	case "size":
 		return r.ShortSizeLabel()
 	}
@@ -828,6 +832,8 @@ func (c *Controller) sortValue(r *capture.Record, key string) (num float64, text
 		return float64(r.ID), "", true
 	case "size":
 		return float64(r.RespSize), "", true
+	case "duration":
+		return float64(r.Duration), "", true
 	case "status":
 		if code, err := strconv.Atoi(r.Status); err == nil {
 			return float64(code), "", true
