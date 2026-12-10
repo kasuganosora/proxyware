@@ -141,10 +141,10 @@ func (c *Controller) placeRanges(replayX, row2Y float32) float32 {
 		c.set(f.sizeRange, 0, 0, 0, 0)
 		return g.hintW
 	}
-	c.set(e.durationLabel, g.x[0], row2Y+5, g.w[0], 22)
-	c.set(f.durRange, g.x[1], row2Y+6, g.w[1], 20)
-	c.set(e.sizeLabel, g.x[2], row2Y+5, g.w[2], 22)
-	c.set(f.sizeRange, g.x[3], row2Y+6, g.w[3], 20)
+	c.set(e.durationLabel, g.x[0], row2Y+4, g.w[0], 20)
+	c.set(f.durRange, g.x[1], row2Y+4, g.w[1], 20)
+	c.set(e.sizeLabel, g.x[2], row2Y+4, g.w[2], 20)
+	c.set(f.sizeRange, g.x[3], row2Y+4, g.w[3], 20)
 
 	e.durationLabel.SetText(rangeLabel("耗时",
 		f.durRange.Low(), f.durRange.High(), durationMin, durationMax, "ms"))

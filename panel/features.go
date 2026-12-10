@@ -938,6 +938,85 @@ func (e *extras) leftWidth(w float32) float32 {
 	return w * e.splitRatio
 }
 
+// viewTabsNeed measures the ten tab headers with the same shaper and padding
+// the Tabs widget uses. A rune budget cannot tell "Text" from "回放", so a
+// fixed reservation silently clipped the last tabs on narrow windows.
+func (c *Controller) viewTabsNeed() float32 {
+	if c.ex == nil || c.cfg == nil || c.cfg.TextRenderer == nil {
+		return 0
+	}
+	var need float32
+	for _, tab := range c.ex.viewTabs.List() {
+		need += c.cfg.TextRenderer.MeasureText(tab.Label, c.cfg.FontSize) + c.ex.tabsSpaceMD*2
+	}
+	return need
+}
+
+// findBarWidth reserves only what the measured tab headers leave over. Below
+// the minimum usable input width the tabs take the whole strip; search is
+// still reachable through the Text/Hex views' own shortcuts, but drawing a
+// 40pt input with a clipped placeholder would be worse than none.
+func (c *Controller) findBarWidth(dw float32) float32 {
+	if !c.findBarActive() {
+		return 0
+	}
+	avail := dw - c.viewTabsNeed() - 12
+	if avail > 500 {
+		avail = 500
+	}
+	if avail < 120 {
+		return 0
+	}
+	return avail
+}
+
+// placeFindBar lays the search controls out inside the reserved strip. The
+// full five-control bar needs 480pt; on narrower windows the trailing
+// controls are dropped (never squeezed) so every visible button keeps its
+// exact label bounds and the input keeps at least 96pt.
+func (c *Controller) placeFindBar(fx, fy, findW float32) {
+	e := c.ex
+	const (
+		gap       = float32(8)
+		fieldH    = float32(24)
+		minInputW = float32(96)
+	)
+	if findW >= 480 {
+		c.set(e.findInput, fx, fy+2, 164, fieldH)
+		c.set(e.findNext, fx+172, fy+2, 72, fieldH)
+		c.set(e.findPrev, fx+252, fy+2, 72, fieldH)
+		c.set(e.findInfo, fx+332, fy+5, 76, 20)
+		// 清除 needs two CJK glyphs plus the Button's SpaceMD*2 padding;
+		// 48pt ellipsised the label in the real Metal frame.
+		c.set(e.findClear, fx+416, fy+2, 64, fieldH)
+		return
+	}
+	type slot struct {
+		w     widget.Widget
+		width float32
+		h     float32
+		dy    float32
+	}
+	slots := []slot{
+		{e.findNext, 72, fieldH, 2}, {e.findPrev, 72, fieldH, 2},
+		{e.findClear, 64, fieldH, 2}, {e.findInfo, 76, 20, 5},
+	}
+	used, n := float32(0), 0
+	for _, s := range slots {
+		if findW-(used+gap+s.width) < minInputW {
+			break
+		}
+		used += gap + s.width
+		n++
+	}
+	c.set(e.findInput, fx, fy+2, findW-used, fieldH)
+	x := fx + findW - used + gap
+	for _, s := range slots[:n] {
+		c.set(s.w, x, fy+s.dy, s.width, s.h)
+		x += s.width + gap
+	}
+}
+
 func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, m frameMetrics) {
 	e := c.ex
 	if e == nil {
@@ -949,11 +1028,10 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 
 	// The tab strip shares its row with the find bar: the ten view tabs take
 	// the left part and the find controls take the right, the way Proxyman
-	// puts a filter field at the right of its content-type tab row.
-	findW := float32(0)
-	if c.findBarActive() {
-		findW = 500
-	}
+	// puts a filter field at the right of its content-type tab row. A fixed
+	// 500pt reservation clipped the tab headers on every window narrower
+	// than ~1150pt, so the reservation now follows the measured tab budget.
+	findW := c.findBarWidth(dw)
 	c.set(e.viewTabs, dx, detailY-paneTabH, dw-findW, paneTabH)
 
 	// Bottom-right gutter. The old top-right position (w-316, toolbarH+10)
@@ -997,15 +1075,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.breakRulesBtn,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop)
 	if c.findBarActive() {
-		fx := dx + dw - findW
-		fy := detailY - paneTabH
-		c.set(e.findInput, fx, fy+2, 164, 24)
-		c.set(e.findNext, fx+172, fy+2, 72, 24)
-		c.set(e.findPrev, fx+252, fy+2, 72, 24)
-		c.set(e.findInfo, fx+332, fy+5, 76, 20)
-		// 清除 needs two CJK glyphs plus the Button's SpaceMD*2 padding;
-		// 48pt ellipsised the label in the real Metal frame.
-		c.set(e.findClear, fx+416, fy+2, 64, 24)
+		c.placeFindBar(dx+dw-findW, detailY-paneTabH, findW)
 	}
 	// Both the rules and the paused view can own the same JSON editor widgets.
 	placeEditor := func() {
@@ -1018,37 +1088,67 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	case "diff":
 		c.set(e.diff, dx, detailY, dw, detailH)
 	case "stats":
-		// 0.40 leaves room for five action rows plus one working-status
-		// line below them without pushing anything past the inspector bottom.
-		c.set(e.plot, dx, detailY, dw, detailH*0.40)
-		c.set(e.statsText, dx, detailY+detailH*0.40+8, dw, 24)
-		// Four 112pt buttons plus 8pt gaps fit the ~484pt detail column.
-		reportY := detailY + detailH*0.40 + 8 + 32
-		c.set(e.reportCSVBtn, dx, reportY, 112, 30)
-		c.set(e.reportMDBtn, dx+120, reportY, 112, 30)
-		c.set(e.importHARBtn, dx+240, reportY, 112, 30)
-		c.set(e.deleteFilteredBtn, dx+360, reportY, 112, 30)
-		row2 := reportY + 38
-		c.set(e.restoreJSONBtn, dx, row2, 112, 30)
-		c.set(e.restoreHARBtn, dx+120, row2, 112, 30)
-		c.set(e.mitmBtn, dx+240, row2, 112, 30)
-		c.set(e.mitmHostsBtn, dx+360, row2, 112, 30)
-		c.set(e.annotateBtn, dx, row2+38, 112, 30)
-		c.set(e.kernelStateText, dx+120, row2+38, dw-120, 24)
-		c.set(e.kernelStateText2, dx, row2+66, dw, 24)
-		c.set(e.flushSaveBtn, dx, row2+94, 112, 30)
-		c.set(e.caPEMBtn, dx+120, row2+94, 112, 30)
-		c.set(e.throttleBtn, dx+240, row2+94, 112, 30)
-		c.set(e.tagFilterBtn, dx+360, row2+94, 112, 30)
-		c.set(e.toolsBtn, dx, row2+132, 112, 30)
-		c.set(e.configBtn, dx+120, row2+132, 112, 30)
-		c.set(e.configExportBtn, dx+240, row2+132, 112, 30)
-		c.set(e.configImportBtn, dx+360, row2+132, 112, 30)
-		c.set(e.pinBtn, dx, row2+170, 112, 30)
-		c.set(e.pinnedFilterBtn, dx+120, row2+170, 112, 30)
-		c.set(e.filterPresetBtn, dx+240, row2+170, 112, 30)
-		c.set(e.upstreamBtn, dx+360, row2+170, 112, 30)
-		c.set(e.proxyStateText, dx, row2+208, dw, 24)
+		// Six 30pt action rows, one kernel-state caption between rows 2/3
+		// and the working-status line need 271pt below the first row. The
+		// plot absorbs any shortage first: fixed rows used to walk straight
+		// off the bottom of a 495pt window. Every row keeps the same exact
+		// bounds at the default size; only short windows shrink the plot.
+		bottom := detailY + detailH
+		const gridTop, minPlotH, rowH = float32(40), float32(48), float32(30)
+		step := float32(38)
+		need := 6.5*step + 24 // status line at 6.5*step, 24pt tall
+		plotH := detailH * 0.40
+		if detailY+plotH+gridTop+need > bottom {
+			plotH = bottom - detailY - gridTop - need
+		}
+		if plotH < minPlotH {
+			plotH = minPlotH
+			step = (bottom - detailY - gridTop - plotH - 24) / 6.5
+			if step < rowH+1 {
+				step = rowH + 1
+			}
+		}
+		c.set(e.plot, dx, detailY, dw, plotH)
+		c.set(e.statsText, dx, detailY+plotH+8, dw, 24)
+		reportY := detailY + plotH + gridTop
+		// u is the row position in step units; 2.75 hosts the kernel-state
+		// caption and 6.5 the final working-status line.
+		row := func(u float32) float32 { return reportY + u*step }
+		placeRow := func(u float32, btns ...*widget.Button) {
+			y := row(u)
+			if y+rowH > bottom {
+				for _, b := range btns {
+					c.set(b, 0, 0, 0, 0)
+				}
+				return
+			}
+			for j, b := range btns {
+				c.set(b, dx+float32(j)*120, y, 112, rowH)
+			}
+		}
+		placeRow(0, e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn)
+		placeRow(1, e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn)
+		placeRow(2, e.annotateBtn)
+		c.set(e.kernelStateText, dx+120, row(2), dw-120, 24)
+		// The state caption sits in the gap between the annotate row and the
+		// next button row. Starting it at 2.75*step overlapped the 30pt
+		// annotate button by two pixels on every window size.
+		stateH := float32(22)
+		if room := 1.5*step - 34; room < stateH {
+			stateH = room
+		}
+		if stateH < 12 {
+			stateH = 12
+		}
+		c.set(e.kernelStateText2, dx, row(2)+32, dw, stateH)
+		placeRow(3.5, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn)
+		placeRow(4.5, e.toolsBtn, e.configBtn, e.configExportBtn, e.configImportBtn)
+		placeRow(5.5, e.pinBtn, e.pinnedFilterBtn, e.filterPresetBtn, e.upstreamBtn)
+		if row(6.5)+24 <= bottom {
+			c.set(e.proxyStateText, dx, row(6.5), dw, 24)
+		} else {
+			hide(e.proxyStateText)
+		}
 		if c.kernelEditorMode != "" {
 			// The compact JSON editor replaces the lower action rows so the
 			// same rectangle can host both kernel edit surfaces.
@@ -1056,17 +1156,18 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 				e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
 				e.filterPresetBtn, e.upstreamBtn, e.proxyStateText,
 				e.kernelStateText, e.kernelStateText2)
-			editorY := row2 + 38
+			editorY := row(2)
 			c.set(e.kernelEditorInfo, dx, editorY, dw, 22)
-			c.set(e.kernelEditor, dx, editorY+28, dw, detailY+detailH-38-(editorY+28)-38)
-			c.set(e.kernelSave, dx, detailY+detailH-34, 96, 30)
-			c.set(e.kernelCancel, dx+104, detailY+detailH-34, 96, 30)
+			c.set(e.kernelEditor, dx, editorY+28, dw, bottom-38-(editorY+28)-38)
+			c.set(e.kernelSave, dx, bottom-34, 96, 30)
+			c.set(e.kernelCancel, dx+104, bottom-34, 96, 30)
 		}
 	case "code":
 		c.set(e.codeInfo, dx, detailY, dw, 22)
 		c.set(e.codeLangBtn, dx, detailY+28, 128, 30)
 		c.set(e.copyCodeBtn, dx+136, detailY+28, 96, 30)
 		c.set(e.codeEditor, dx, detailY+66, dw, detailH-66)
+		c.syncCodeEditorWidth()
 	case "waterfall":
 		c.set(e.waterfallInfo, dx, detailY, dw, 22)
 		c.set(e.waterfall, dx, detailY+28, dw, detailH-28)

@@ -95,6 +95,7 @@ type Controller struct {
 	sideDivider    *widget.Div
 	listDivider    *widget.Div
 	paneDivider    *widget.Div
+	stripDivider   *widget.Div
 	textView       *widget.PlainTextView
 	hexView        *widget.HexView
 
@@ -262,19 +263,16 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.divider.SetBgColor(lineClr)
 	absolute(c.divider)
 	parent.AppendChild(c.divider)
-	for _, d := range []*widget.Div{
-		widget.NewDiv(tree, cfg), widget.NewDiv(tree, cfg), widget.NewDiv(tree, cfg),
-	} {
+	dividers := []*widget.Div{
+		widget.NewDiv(tree, cfg), widget.NewDiv(tree, cfg),
+		widget.NewDiv(tree, cfg), widget.NewDiv(tree, cfg),
+	}
+	c.sideDivider, c.listDivider = dividers[0], dividers[1]
+	c.paneDivider, c.stripDivider = dividers[2], dividers[3]
+	for _, d := range dividers {
 		d.SetBgColor(lineClr)
 		absolute(d)
 		parent.AppendChild(d)
-		if c.sideDivider == nil {
-			c.sideDivider = d
-		} else if c.listDivider == nil {
-			c.listDivider = d
-		} else {
-			c.paneDivider = d
-		}
 	}
 
 	c.title = widget.NewText(tree, "Proxyware", cfg)
@@ -1222,10 +1220,16 @@ func (c *Controller) place(w, h float32) {
 		c.set(c.listDivider, listX, listY+listH-1, w-listX, 1)
 	}
 	if split {
-		c.set(c.paneDivider, respX-1, detailY-paneTabH, 1, detailH+paneTabH)
+		// A divider that starts in the tab strip runs straight through the
+		// find input and the pane labels. Keep it strictly inside the panes.
+		c.set(c.paneDivider, respX-1, detailY, 1, detailH)
 	} else {
 		c.set(c.paneDivider, 0, 0, 0, 0)
 	}
+	// The tab strip needs its own full-width hairline: Tabs only underlines
+	// its active header, so without this the strip ends in a floating corner
+	// where the find bar begins.
+	c.set(c.stripDivider, dx, detailY-1, dw, 1)
 
 	const (
 		searchW  = 200.0
@@ -1247,28 +1251,37 @@ func (c *Controller) place(w, h float32) {
 
 	c.set(c.title, 12, 6, 120, 24)
 	// Proxyman puts the listening badge in the middle of the window bar.
+	// On narrow windows the fixed 180pt minimum used to run straight over
+	// the 暂停抓包 / 清空 buttons; use only the gap that really exists and
+	// clip the caption to its measured pixel budget.
 	stateX := w * 0.34
 	stateW := x - stateX - 12
-	if stateW < 180 {
-		stateW = 180
+	if stateW < 120 {
+		stateW = 0
 	}
 	c.set(c.stateText, stateX, 8, stateW, 22)
+	c.clipLabel(c.stateText, c.stateText.FontSize())
 
 	// Second toolbar row: quick filters on the left, view/range/action
 	// controls on the right. The 248pt boundary matches computeRangeGeom.
 	row2Y := toolbarRow
-	c.set(c.filterAll, 12, row2Y+3, 56, 24)
-	c.set(c.filterErr, 74, row2Y+3, 72, 24)
-	c.set(c.filterTun, 152, row2Y+3, 56, 24)
+	// Leave 2pt of clear space above the toolbar hairline; at 2x DPI a
+	// button whose bottom border lands on the divider reads as a clipped
+	// rounded corner instead of a complete outline.
+	const row2H = 22.0
+	c.set(c.filterAll, 12, row2Y+2, 56, row2H)
+	c.set(c.filterErr, 74, row2Y+2, 72, row2H)
+	c.set(c.filterTun, 152, row2Y+2, 56, row2H)
 	rx := w - padRight - 80
-	c.set(c.exportBtn, rx, row2Y+3, 80, 24)
+	c.set(c.exportBtn, rx, row2Y+2, 80, row2H)
 	rx -= gap + 80
-	c.set(c.replayBtn, rx, row2Y+3, 80, 24)
+	c.set(c.replayBtn, rx, row2Y+2, 80, row2H)
 	hintW := c.placeRanges(rx, row2Y)
 	if hintW < 120 {
 		hintW = 0
 	}
-	c.set(c.hintText, 248, row2Y+5, hintW, 22)
+	c.set(c.hintText, 248, row2Y+4, hintW, 22)
+	c.clipHint()
 
 	// Favorites sidebar, spanning the whole body like Proxyman's source list.
 	c.set(c.sidebarTitle, 12, bodyTop+10, m.sidebarW-24, 22)
@@ -1285,12 +1298,16 @@ func (c *Controller) place(w, h float32) {
 	if split {
 		// Tabs draws its active underline 2pt above the strip bottom, so the
 		// pane labels start 4pt lower to keep the blue rule off their caps.
-		c.set(c.respTab, respX, detailY+4, 104, 24)
-		c.set(c.respTabsText, respX+112, detailY+7, paneW-116, 20)
-		c.set(c.metaText, respX, detailY+30, paneW, 20)
-		c.set(c.metricsText, respX, detailY+52, paneW, 20)
-		c.set(c.reqTab, dx, detailY+4, 92, 24)
-		c.set(c.reqTabsText, dx+100, detailY+7, paneW-104, 20)
+		// 8pt inset keeps both rounded tab buttons off the vertical pane
+		// divider and off the left edge of the main column.
+		const paneInset = 8.0
+		c.set(c.respTab, respX+paneInset, detailY+4, 104, 24)
+		c.set(c.respTabsText, respX+120, detailY+7, paneW-128, 20)
+		c.set(c.metaText, respX+paneInset, detailY+30, paneW-16, 20)
+		c.set(c.metricsText, respX+paneInset, detailY+52, paneW-16, 20)
+		c.set(c.reqTab, dx+paneInset, detailY+4, 92, 24)
+		c.set(c.reqTabsText, dx+108, detailY+7, paneW-116, 20)
+		c.fitTabsHints()
 	} else {
 		for _, wgt := range []widget.Widget{c.reqTab, c.respTab,
 			c.reqTabsText, c.respTabsText, c.metaText, c.metricsText} {
@@ -1427,6 +1444,9 @@ func (c *Controller) placeReplay(dx, y, dw, h float32) {
 	btnY := y + bodyH + 8
 	c.set(c.rpSend, dx, btnY, 88, 30)
 	c.set(c.rpReset, dx+96, btnY, 72, 30)
+	// The info line shares its row with the #ID field and the load button;
+	// on narrow windows the form is narrowed by the toast gutter too.
+	c.clipLabel(c.rpInfo, c.rpInfo.FontSize())
 }
 
 func (c *Controller) set(w widget.Widget, x, y, width, height float32) {
@@ -2144,6 +2164,51 @@ func (c *Controller) textWidth(s string, size float32) float32 {
 		w += c.cfg.Tracking(size) * float32(n-1)
 	}
 	return w
+}
+
+// clipLabel fits a Text's current caption to its own bounds. It only calls
+// SetText when the fitted copy differs, so Layout cannot dirty the tree on
+// every frame and the caption's owner keeps its own source of truth.
+func (c *Controller) clipLabel(w *widget.Text, size float32) {
+	if w == nil {
+		return
+	}
+	s := c.fitText(w.Text(), w.Bounds().Width, size)
+	if s != w.Text() {
+		w.SetText(s)
+	}
+}
+
+// clipHint fits the toolbar's shortcut caption to the gap left between the
+// quick filters and the range sliders. Whole " · " segments go first; a
+// dangling separator and a half-word ellipsis were both visible in frames.
+func (c *Controller) clipHint() {
+	w := c.hintText
+	if w == nil {
+		return
+	}
+	s := c.fitFields(strings.Split(w.Text(), " · "), " · ", w.Bounds().Width, w.FontSize())
+	if s != w.Text() {
+		w.SetText(s)
+	}
+}
+
+// fitTabsHints drops whole tab names from the two pane hint rows instead of
+// letting the renderer cut a name in half. The hints are decorative (the
+// pane tab itself is the actionable control), so a short list reads better
+// than an ellipsis appended to "Summ…".
+func (c *Controller) fitTabsHints() {
+	fit := func(w *widget.Text, parts []string) {
+		if w == nil {
+			return
+		}
+		s := c.fitFields(parts, "   ", w.Bounds().Width, w.FontSize())
+		if s != w.Text() {
+			w.SetText(s)
+		}
+	}
+	fit(c.reqTabsText, []string{"Header", "Query", "Body", "Raw", "Summary", "+"})
+	fit(c.respTabsText, []string{"Header", "Body", "Raw", "Treeview", "+"})
 }
 
 // fitText clips to a measured pixel budget, appending one ellipsis at the
