@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"proxyware/capture"
 )
 
 // The stats view owns one compact JSON editor shared by the two kernel
@@ -160,8 +162,43 @@ func (c *Controller) updateKernelState() {
 	// clipped after ~45 glyphs and lost the spool/scope information entirely.
 	e.kernelStateText.SetText(fmt.Sprintf("HTTPS %s · CA %s · 断点 %s",
 		mode, fp, c.proxy.Breakpoints.Timeout().Round(time.Millisecond)))
-	e.kernelStateText2.SetText(fmt.Sprintf("落盘 %s · 范围 允许 %d / 绕过 %d",
-		shorten(spool, 24), len(allow), len(bypass)))
+	e.kernelStateText2.SetText(fmt.Sprintf("落盘 %s · 范围 允许 %d / 绕过 %d · 节流 %s",
+		shorten(spool, 24), len(allow), len(bypass), c.proxy.Throttle().Label()))
+	if e.throttleBtn != nil {
+		e.throttleBtn.SetContent("节流：" + throttlePresetLabel(c.proxy.Throttle()))
+	}
+}
+
+// throttlePresetLabel names the active preset when it matches one, and falls
+// back to the numeric label for a custom latency/bandwidth combination.
+func throttlePresetLabel(t capture.Throttle) string {
+	for _, p := range capture.ThrottlePresets {
+		if p.Value == t {
+			return p.Label
+		}
+	}
+	return t.Label()
+}
+
+// CycleThrottle walks the named network conditions. The kernel is the single
+// source of truth: the button label is derived from Throttle(), so an
+// external (CLI or test) change is picked up by the per-frame state sync.
+func (c *Controller) CycleThrottle() {
+	current := c.proxy.Throttle()
+	idx := 0
+	for i, p := range capture.ThrottlePresets {
+		if p.Value == current {
+			idx = i
+			break
+		}
+	}
+	next := capture.ThrottlePresets[(idx+1)%len(capture.ThrottlePresets)]
+	if err := c.proxy.SetThrottle(next.Value); err != nil {
+		c.postMessage("节流设置失败：" + err.Error())
+		return
+	}
+	c.updateKernelState()
+	c.postMessage("网络节流：" + next.Label)
 }
 
 // RunRestoreJSON / RunRestoreHAR expose the kernel's replace-on-import

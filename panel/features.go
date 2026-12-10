@@ -43,6 +43,9 @@ type extras struct {
 	annotateBtn    *widget.Button
 	flushSaveBtn   *widget.Button
 	caPEMBtn       *widget.Button
+	// Network-condition simulation: cycles the named presets in the stats
+	// view's free lower half, next to the other kernel state actions.
+	throttleBtn    *widget.Button
 	// Code view: one read-oriented editor plus a language switch.
 	codeEditor       *widget.TextArea
 	codeInfo         *widget.Text
@@ -183,6 +186,8 @@ func (c *Controller) initExtras(parent appendable) {
 	e.flushSaveBtn.OnClick(c.RunFlushAutoSave)
 	e.caPEMBtn = widget.NewButton(tree, "复制 CA", cfg)
 	e.caPEMBtn.OnClick(c.CopyCAPEM)
+	e.throttleBtn = widget.NewButton(tree, "节流：关闭", cfg)
+	e.throttleBtn.OnClick(c.CycleThrottle)
 	e.kernelStateText = widget.NewText(tree, "", cfg)
 	e.kernelStateText.SetFontSize(12)
 	e.kernelStateText.SetColor(textMuted)
@@ -332,7 +337,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
-		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn,
+		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
@@ -824,7 +829,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
-		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn,
+		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor, e.kernelEditorInfo,
 		e.kernelSave, e.kernelCancel,
@@ -861,10 +866,11 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.kernelStateText2, dx, row2+66, dw, 24)
 		c.set(e.flushSaveBtn, dx, row2+94, 112, 30)
 		c.set(e.caPEMBtn, dx+120, row2+94, 112, 30)
+		c.set(e.throttleBtn, dx+240, row2+94, 112, 30)
 		if c.kernelEditorMode != "" {
 			// The compact JSON editor replaces the lower action rows so the
 			// same rectangle can host both kernel edit surfaces.
-			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn,
+			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn,
 				e.kernelStateText, e.kernelStateText2)
 			editorY := row2 + 38
 			c.set(e.kernelEditorInfo, dx, editorY, dw, 22)

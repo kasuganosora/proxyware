@@ -170,6 +170,7 @@ var boundaryContract = []string{
 	"RestoreSystemProxy", "SetPath", "ImportJSON", "ExportJSON",
 	"Snippet", "ParseSnippetKind", "SnippetKinds",
 	"ReplayBatch", "ReplayBatchOptions", "Normalise",
+	"SetThrottle", "Throttle", "ThrottlePresets", "ParseThrottlePreset",
 }
 
 func TestKernelBoundaryContractIsWiredAndTested(t *testing.T) {
