@@ -35,6 +35,9 @@ func main() {
 	replayMethod := flag.String("replay-method", "", "回放时覆盖请求方法（如 PUT）")
 	replayURL := flag.String("replay-url", "", "回放时覆盖目标绝对 URL")
 	replayBody := flag.String("replay-body", "", "回放时覆盖请求体")
+	replayCount := flag.Int("replay-count", 1, "配合 -replay：Advanced Repeat 发送次数（上限 100）")
+	replayInterval := flag.Int("replay-interval", 0, "配合 -replay：每次发送间隔，单位毫秒")
+	replayConcurrency := flag.Int("replay-concurrency", 1, "配合 -replay：同时在途的发送数（上限 16）")
 	backend := flag.String("backend", "auto", "渲染后端：auto / metal / vulkan / gl")
 	maxSessions := flag.Int("max-sessions", 0, "最多保留的会话数，0 表示不限制")
 	autoSave := flag.Bool("autosave", false, "把会话自动保存到 -session-file 指定的文件")
@@ -170,6 +173,8 @@ func main() {
 	if *check {
 		os.Exit(runCheck(store, proxy, replayOptions{
 			ID: *replayID, Method: *replayMethod, URL: *replayURL, Body: *replayBody,
+			ReplayCount: *replayCount, ReplayInterval: *replayInterval,
+			ReplayConcurrency: *replayConcurrency,
 			ReportCSV: *reportCSV, ReportMD: *reportMD,
 			Filter: *checkFilter, Diff: *checkDiff,
 			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
@@ -410,8 +415,12 @@ type replayOptions struct {
 	Method    string
 	URL       string
 	Body      string
-	ReportCSV string
-	ReportMD  string
+	// Advanced Repeat: the CLI form of the GUI's 次数 / 间隔 / 并发 row.
+	ReplayCount       int
+	ReplayInterval    int // milliseconds
+	ReplayConcurrency int
+	ReportCSV         string
+	ReportMD          string
 	// Headless session queries: the same kernel APIs the GUI uses, exposed to
 	// scripts and CI without a windowing backend.
 	Filter         string
@@ -652,6 +661,44 @@ func replayFromCLI(store *capture.Store, proxy *capture.Proxy, opts replayOption
 		fmt.Print("（自测源站已关闭，改用本地回显源站）")
 	}
 	fmt.Println()
+
+	batch := capture.ReplayBatchOptions{
+		Count:       opts.ReplayCount,
+		Interval:    time.Duration(opts.ReplayInterval) * time.Millisecond,
+		Concurrency: opts.ReplayConcurrency,
+	}
+	if err := batch.Normalise(); err != nil {
+		return err
+	}
+	if batch.Count > 1 {
+		fmt.Printf("  高级重复：%d 次 · 间隔 %dms · 并发 %d\n",
+			batch.Count, batch.Interval/time.Millisecond, batch.Concurrency)
+		ids, err := proxy.ReplayBatch(spec, batch)
+		var bad int
+		for _, id := range ids {
+			out, ok := store.Get(id)
+			if !ok {
+				continue
+			}
+			fmt.Printf("  #%-2d %-7s %-42s %-10s %-9s %s\n",
+				out.ID, out.Method, truncate(out.Target(), 42), out.StatusLabel(),
+				out.SizeLabel(), out.DurationLabel())
+			if out.Status != "200" {
+				bad++
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("高级重复中有 %d 次失败：%w", bad, err)
+		}
+		if bad > 0 {
+			return fmt.Errorf("高级重复中有 %d 次响应异常", bad)
+		}
+		if len(ids) != batch.Count {
+			return fmt.Errorf("高级重复只生成了 %d/%d 条会话", len(ids), batch.Count)
+		}
+		return nil
+	}
+
 	id, err := proxy.ReplayCustom(spec)
 	if err != nil {
 		return err

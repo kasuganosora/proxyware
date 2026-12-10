@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -231,4 +232,109 @@ func isHopHeader(k string) bool {
 		}
 	}
 	return false
+}
+
+// ReplayBatchOptions controls an advanced repeat: how many copies, how long
+// to wait between launches and how many may be in flight at once. Proxyman's
+// "Repeat Advanced" is the reference: a debugging proxy should also be able
+// to reproduce timing-sensitive or intermittent failures.
+type ReplayBatchOptions struct {
+	Count       int
+	Interval    time.Duration
+	Concurrency int
+}
+
+const (
+	maxReplayCount       = 100
+	maxReplayConcurrency = 16
+)
+
+// Normalise clamps unset options to a single sequential attempt and rejects
+// anything above the safety caps. It is exported so the GUI and CLI validate
+// against exactly the same limits as the kernel instead of duplicating them.
+func (o *ReplayBatchOptions) Normalise() error {
+	if o.Count <= 0 {
+		o.Count = 1
+	}
+	if o.Concurrency <= 0 {
+		o.Concurrency = 1
+	}
+	if o.Count > maxReplayCount {
+		return fmt.Errorf("回放次数 %d 超过上限 %d", o.Count, maxReplayCount)
+	}
+	if o.Concurrency > maxReplayConcurrency {
+		return fmt.Errorf("并发数 %d 超过上限 %d", o.Concurrency, maxReplayConcurrency)
+	}
+	if o.Interval < 0 {
+		o.Interval = 0
+	}
+	if o.Concurrency > o.Count {
+		o.Concurrency = o.Count
+	}
+	return nil
+}
+
+// ReplayBatch sends the same specified request Count times. Each attempt is a
+// normal ReplayCustom hop, so every session, body cap and provenance rule
+// applies; the returned IDs are in launch order and may be accompanied by an
+// error when one or more attempts failed.
+func (p *Proxy) ReplayBatch(spec ReplaySpec, opt ReplayBatchOptions) ([]int, error) {
+	if err := spec.Validate(); err != nil {
+		return nil, err
+	}
+	if err := opt.Normalise(); err != nil {
+		return nil, err
+	}
+	ids := make([]int, opt.Count)
+	errs := make([]error, opt.Count)
+	if opt.Concurrency == 1 {
+		for i := 0; i < opt.Count; i++ {
+			if i > 0 && opt.Interval > 0 {
+				time.Sleep(opt.Interval)
+			}
+			ids[i], errs[i] = p.doReplayBatchAttempt(spec)
+		}
+	} else {
+		// Pace on the launching goroutine, not inside each attempt. Sleeping
+		// per goroutine would make every attempt wait in parallel, turning the
+		// interval into one shared startup delay instead of a gap between
+		// launches. The semaphore still bounds how many are in flight, so a
+		// saturated pool delays later launches until a slot frees up.
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, opt.Concurrency)
+		for i := 0; i < opt.Count; i++ {
+			if i > 0 && opt.Interval > 0 {
+				time.Sleep(opt.Interval)
+			}
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				ids[i], errs[i] = p.doReplayBatchAttempt(spec)
+			}(i)
+		}
+		wg.Wait()
+	}
+	out := make([]int, 0, opt.Count)
+	var first error
+	for i := range ids {
+		if ids[i] > 0 {
+			out = append(out, ids[i])
+		}
+		if errs[i] != nil && first == nil {
+			first = errs[i]
+		}
+	}
+	return out, first
+}
+
+func (p *Proxy) doReplayBatchAttempt(spec ReplaySpec) (int, error) {
+	id, err := p.ReplayCustom(spec)
+	if err != nil && id == 0 {
+		return 0, err
+	}
+	// ReplayCustom records the failed attempt as an ERR session before
+	// returning the error, so its ID is still a real result.
+	return id, err
 }
