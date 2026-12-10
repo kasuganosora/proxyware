@@ -23,9 +23,15 @@ type annotationDoc struct {
 	Tags []string `json:"tags"`
 }
 
+type toolsDoc struct {
+	NoCaching    bool `json:"no_caching"`
+	BlockCookies bool `json:"block_cookies"`
+}
+
 const (
 	mitmHostsHint = `{"allow":["example.com"],"bypass":["bank.example.com"]} · 空 allow = 解密全部`
 	annotateHint  = `{"note":"重点排查","tags":["重点","retry"]} · 作用于当前选中会话`
+	toolsHint     = `{"no_caching":true,"block_cookies":true} · 作用于后续所有会话`
 )
 
 func (c *Controller) openKernelEditor(mode string) {
@@ -39,6 +45,9 @@ func (c *Controller) openKernelEditor(mode string) {
 		allow, bypass := c.proxy.MITMHosts()
 		doc = mitmHostsDoc{Allow: allow, Bypass: bypass}
 		e.kernelEditorInfo.SetText("解密范围 JSON · bypass 优先于 allow")
+	case "tools":
+		doc = toolsDoc{NoCaching: c.proxy.NoCaching(), BlockCookies: c.proxy.BlockCookies()}
+		e.kernelEditorInfo.SetText("网络工具 JSON · 无缓存 / 屏蔽 Cookie")
 	case "annotate":
 		r, ok := c.store.Get(c.selectedID())
 		if !ok {
@@ -85,6 +94,14 @@ func (c *Controller) saveKernelEditor() {
 		c.proxy.SetMITMHosts(allow, bypass)
 		c.postMessage(fmt.Sprintf("解密范围已更新：允许 %d · 绕过 %d",
 			len(allow), len(bypass)))
+	case "tools":
+		var doc toolsDoc
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			c.postMessage("网络工具 JSON 有误：" + err.Error())
+			return
+		}
+		c.proxy.SetTools(doc.NoCaching, doc.BlockCookies)
+		c.postMessage(fmt.Sprintf("网络工具：%s", strings.Join(enabledToolNames(doc), " · ")))
 	case "annotate":
 		var doc annotationDoc
 		if err := json.Unmarshal([]byte(text), &doc); err != nil {
@@ -162,8 +179,23 @@ func (c *Controller) updateKernelState() {
 	// clipped after ~45 glyphs and lost the spool/scope information entirely.
 	e.kernelStateText.SetText(fmt.Sprintf("HTTPS %s · CA %s · 断点 %s",
 		mode, fp, c.proxy.Breakpoints.Timeout().Round(time.Millisecond)))
-	e.kernelStateText2.SetText(fmt.Sprintf("落盘 %s · 范围 允许 %d / 绕过 %d · 节流 %s",
-		shorten(spool, 24), len(allow), len(bypass), c.proxy.Throttle().Label()))
+	// The state line has a hard 484pt budget; shorten the second tool name
+	// so enabling both still shows the full state without an ellipsis.
+	tools := "关闭"
+	if names := c.proxy.Tools(); len(names) > 0 {
+		for i := range names {
+			if names[i] == capture.ToolBlockCookies {
+				names[i] = "Cookie"
+			}
+		}
+		tools = strings.Join(names, "/")
+	}
+	// At 2x DPI a long numeric throttle label plus the tool names overflowed
+	// this single line and the Text widget truncated everything after "…".
+	// The preset name keeps the same information in a fraction of the width.
+	e.kernelStateText2.SetText(fmt.Sprintf("落盘 %s · 允许 %d / 绕过 %d · 节流 %s · 工具 %s",
+		shorten(spool, 24), len(allow), len(bypass),
+		throttlePresetLabel(c.proxy.Throttle()), tools))
 	if e.throttleBtn != nil {
 		e.throttleBtn.SetContent("节流：" + throttlePresetLabel(c.proxy.Throttle()))
 	}
@@ -269,9 +301,25 @@ func (c *Controller) kernelEditorHint() string {
 		return mitmHostsHint
 	case "annotate":
 		return annotateHint
+	case "tools":
+		return toolsHint
 	default:
 		return ""
 	}
+}
+
+func enabledToolNames(doc toolsDoc) []string {
+	var out []string
+	if doc.NoCaching {
+		out = append(out, capture.ToolNoCaching)
+	}
+	if doc.BlockCookies {
+		out = append(out, capture.ToolBlockCookies)
+	}
+	if len(out) == 0 {
+		out = append(out, "全部关闭")
+	}
+	return out
 }
 
 // cleanDocStrings drops empty entries before handing them to the kernel; a

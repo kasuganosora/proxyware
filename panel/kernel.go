@@ -60,6 +60,12 @@ func kernelDiagnostics(r *capture.Record, request bool) string {
 			fmt.Fprintf(&b, "类型：%s\n", ct)
 		}
 	}
+	if len(r.Tools) > 0 {
+		if b.Len() == 0 {
+			b.WriteString("\n\n")
+		}
+		fmt.Fprintf(&b, "── 网络工具 ──\n%s\n", strings.Join(r.Tools, " · "))
+	}
 	if len(r.RuleHits) > 0 || r.Breakpoint != "" {
 		if b.Len() == 0 {
 			b.WriteString("\n\n")

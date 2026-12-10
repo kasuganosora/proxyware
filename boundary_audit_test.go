@@ -172,6 +172,7 @@ var boundaryContract = []string{
 	"ReplayBatch", "ReplayBatchOptions", "Normalise",
 	"SetThrottle", "Throttle", "ThrottlePresets", "ParseThrottlePreset",
 	"ContentTypeLabel", "ProtocolLabel", "FilterRecords",
+	"SetTools", "Tools", "SetNoCaching", "NoCaching", "SetBlockCookies", "BlockCookies",
 }
 
 func TestKernelBoundaryContractIsWiredAndTested(t *testing.T) {

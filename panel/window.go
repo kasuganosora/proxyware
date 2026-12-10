@@ -1515,10 +1515,10 @@ func (c *Controller) kernelStateSignature() string {
 		fp = ca.Fingerprint()
 	}
 	allow, bypass := c.proxy.MITMHosts()
-	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s|%s", c.proxy.MITMEnabled(), fp,
+	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s|%s|%s", c.proxy.MITMEnabled(), fp,
 		strings.Join(allow, ","), strings.Join(bypass, ","),
 		c.proxy.SpoolDir(), c.proxy.Breakpoints.Timeout(), c.store.AutoSavePath(),
-		c.proxy.Throttle().String())
+		c.proxy.Throttle().String(), strings.Join(c.proxy.Tools(), ","))
 }
 
 // syncProxyState reconciles everything the toolbar label depends on. A proxy

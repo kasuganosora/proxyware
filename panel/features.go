@@ -45,9 +45,11 @@ type extras struct {
 	caPEMBtn       *widget.Button
 	// Network-condition simulation: cycles the named presets in the stats
 	// view's free lower half, next to the other kernel state actions.
-	throttleBtn    *widget.Button
+	throttleBtn *widget.Button
 	// One-click access to the new structured tag filter.
-	tagFilterBtn   *widget.Button
+	tagFilterBtn *widget.Button
+	// One-click network tools share the JSON kernel editor.
+	toolsBtn *widget.Button
 	// Code view: one read-oriented editor plus a language switch.
 	codeEditor       *widget.TextArea
 	codeInfo         *widget.Text
@@ -192,6 +194,8 @@ func (c *Controller) initExtras(parent appendable) {
 	e.throttleBtn.OnClick(c.CycleThrottle)
 	e.tagFilterBtn = widget.NewButton(tree, "仅看重点", cfg)
 	e.tagFilterBtn.OnClick(func() { c.setQuery("tag:重点") })
+	e.toolsBtn = widget.NewButton(tree, "网络工具", cfg)
+	e.toolsBtn.OnClick(func() { c.openKernelEditor("tools") })
 	e.kernelStateText = widget.NewText(tree, "", cfg)
 	e.kernelStateText.SetFontSize(12)
 	e.kernelStateText.SetColor(textMuted)
@@ -341,7 +345,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
-		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn,
+		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
@@ -836,7 +840,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	hide(e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
-		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn,
+		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor, e.kernelEditorInfo,
 		e.kernelSave, e.kernelCancel,
@@ -875,10 +879,11 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.caPEMBtn, dx+120, row2+94, 112, 30)
 		c.set(e.throttleBtn, dx+240, row2+94, 112, 30)
 		c.set(e.tagFilterBtn, dx+360, row2+94, 112, 30)
+		c.set(e.toolsBtn, dx, row2+132, 112, 30)
 		if c.kernelEditorMode != "" {
 			// The compact JSON editor replaces the lower action rows so the
 			// same rectangle can host both kernel edit surfaces.
-			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn,
+			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 				e.kernelStateText, e.kernelStateText2)
 			editorY := row2 + 38
 			c.set(e.kernelEditorInfo, dx, editorY, dw, 22)
