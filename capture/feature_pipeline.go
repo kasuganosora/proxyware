@@ -80,7 +80,7 @@ func (m *BreakpointManager) hasResponseRule(req *http.Request) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for i := range m.rules {
-		if m.rules[i].matches("response", req) {
+		if m.rules[i].matchesPotential("response", req) {
 			return true
 		}
 	}

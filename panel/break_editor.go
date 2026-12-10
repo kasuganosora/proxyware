@@ -17,7 +17,11 @@ const breakEditorTemplate = `[
     "phase": "request",
     "host": "",
     "path": "/api",
-    "method": "POST"
+    "method": "POST",
+    "headers": {},
+    "body": "",
+    "regex": false,
+    "negate": false
   }
 ]`
 

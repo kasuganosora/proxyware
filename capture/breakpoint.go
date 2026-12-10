@@ -41,6 +41,25 @@ type BreakpointRule struct {
 	Host    string     `json:"host,omitempty"`
 	Path    string     `json:"path,omitempty"`
 	Method  string     `json:"method,omitempty"`
+	// The same condition set RuleMatch supports: headers, body, regex and
+	// negation. Keeping the flat host/path/method fields preserves every
+	// breakpoint file written before these were added.
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    string            `json:"body,omitempty"`
+	Regex   bool              `json:"regex,omitempty"`
+	Negate  bool              `json:"negate,omitempty"`
+}
+
+func cloneBreakpointRule(r BreakpointRule) BreakpointRule {
+	r.Headers = cloneStringMap(r.Headers)
+	return r
+}
+
+func (r BreakpointRule) matchCondition() RuleMatch {
+	return RuleMatch{
+		Host: r.Host, Path: r.Path, Method: r.Method,
+		Headers: r.Headers, Body: r.Body, Regex: r.Regex, Negate: r.Negate,
+	}
 }
 
 func (r BreakpointRule) Validate() error {
@@ -49,26 +68,40 @@ func (r BreakpointRule) Validate() error {
 	default:
 		return fmt.Errorf("未知断点阶段 %q", r.Phase)
 	}
-	return nil
+	return r.matchCondition().validate()
 }
 
-func (r BreakpointRule) matches(phase string, req *http.Request) bool {
-	if !r.Enabled {
+// matches evaluates the phase and then reuses RuleMatch so a breakpoint and
+// a Rewrite rule with the same conditions cannot disagree. body is the
+// captured preview of the phase being inspected.
+func (r BreakpointRule) matches(phase string, req *http.Request, body []byte) bool {
+	if !r.Enabled || (r.Phase != BreakBoth && string(r.Phase) != phase) {
 		return false
 	}
-	if r.Phase != BreakBoth && string(r.Phase) != phase {
+	return r.matchCondition().matchesInput(ruleMatchInput{
+		host: req.Host, path: req.URL.RequestURI(), method: req.Method,
+		header: req.Header, body: body,
+	})
+}
+
+// matchesPotential is the pre-check used before a response body is buffered.
+// Body conditions are unknown at that point, so they are treated as a
+// possible match (never a false negative) and decided in Intercept.
+func (r BreakpointRule) matchesPotential(phase string, req *http.Request) bool {
+	if !r.Enabled || (r.Phase != BreakBoth && string(r.Phase) != phase) {
 		return false
 	}
-	if r.Host != "" && !strings.Contains(strings.ToLower(req.Host), strings.ToLower(r.Host)) {
-		return false
+	// A negated condition whose body part is unknown can become true for
+	// either body value, so it is always a potential match.
+	if r.Negate && r.Body != "" {
+		return true
 	}
-	if r.Method != "" && !strings.EqualFold(r.Method, req.Method) {
-		return false
-	}
-	if r.Path != "" && !strings.Contains(strings.ToLower(req.URL.RequestURI()), strings.ToLower(r.Path)) {
-		return false
-	}
-	return true
+	m := r.matchCondition()
+	m.Body = ""
+	return m.matchesInput(ruleMatchInput{
+		host: req.Host, path: req.URL.RequestURI(), method: req.Method,
+		header: req.Header,
+	})
 }
 
 // BreakEdit carries the operator's changes. BodyEdited distinguishes "leave
@@ -239,7 +272,11 @@ func (m *BreakpointManager) saveLocked() error {
 func (m *BreakpointManager) List() []BreakpointRule {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]BreakpointRule(nil), m.rules...)
+	out := make([]BreakpointRule, len(m.rules))
+	for i := range m.rules {
+		out[i] = cloneBreakpointRule(m.rules[i])
+	}
+	return out
 }
 
 func (m *BreakpointManager) Upsert(r BreakpointRule) (BreakpointRule, error) {
@@ -249,6 +286,7 @@ func (m *BreakpointManager) Upsert(r BreakpointRule) (BreakpointRule, error) {
 	if err := r.Validate(); err != nil {
 		return BreakpointRule{}, err
 	}
+	r = cloneBreakpointRule(r)
 	m.mu.Lock()
 	if r.ID == "" {
 		m.nextID++
@@ -386,7 +424,7 @@ func (m *BreakpointManager) Intercept(phase string, recordID int, req *http.Requ
 	m.mu.Lock()
 	var matched *BreakpointRule
 	for i := range m.rules {
-		if m.rules[i].matches(phase, req) {
+		if m.rules[i].matches(phase, req, preview) {
 			r := m.rules[i]
 			matched = &r
 			break
@@ -512,7 +550,10 @@ func applyResponseEdit(resp *http.Response, edit BreakEdit) {
 // nextID from the supplied IDs, and it signals the GUI so the paused view
 // reflects the new set immediately.
 func (m *BreakpointManager) Replace(rules []BreakpointRule) error {
-	out := append([]BreakpointRule(nil), rules...)
+	out := make([]BreakpointRule, len(rules))
+	for i := range rules {
+		out[i] = cloneBreakpointRule(rules[i])
+	}
 	maxID := 0
 	for i := range out {
 		if err := out[i].Validate(); err != nil {
