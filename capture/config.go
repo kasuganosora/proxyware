@@ -5,11 +5,44 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 )
 
 // ConfigVersion is bumped when a field changes meaning. An unversioned (0)
 // file is accepted as v1 so hand-written presets stay usable.
 const ConfigVersion = 1
+
+// FilterPreset is a named structured query saved with a configuration
+// preset. Proxyman/Charles expose these as reusable filter sets; keeping them
+// on the Proxy (not in the Store) makes them part of the portable setup.
+type FilterPreset struct {
+	Name  string `json:"name"`
+	Query string `json:"query"`
+}
+
+const maxFilterPresets = 32
+
+func validateFilterPresets(items []FilterPreset) error {
+	if len(items) > maxFilterPresets {
+		return fmt.Errorf("筛选预设过多（%d > %d）", len(items), maxFilterPresets)
+	}
+	seen := make(map[string]bool, len(items))
+	for i, p := range items {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			return fmt.Errorf("第 %d 条筛选预设缺少名称", i+1)
+		}
+		if seen[name] {
+			return fmt.Errorf("筛选预设名称 %q 重复", name)
+		}
+		seen[name] = true
+		if strings.TrimSpace(p.Query) == "" {
+			return fmt.Errorf("筛选预设 %q 的查询为空", name)
+		}
+	}
+	return nil
+}
 
 // ProxyConfig is a portable "preset": everything a debugging session is
 // configured with, except the captured sessions themselves. Rules and
@@ -23,6 +56,57 @@ type ProxyConfig struct {
 	Throttle     Throttle         `json:"throttle,omitempty"`
 	NoCaching    bool             `json:"no_caching,omitempty"`
 	BlockCookies bool             `json:"block_cookies,omitempty"`
+	Filters      []FilterPreset   `json:"filters,omitempty"`
+}
+
+// filterPresetState is guarded separately from the other proxy settings:
+// the GUI cycles presets on the UI thread while a capture goroutine may read
+// the config set for diagnostics.
+type filterPresetState struct {
+	mu    sync.RWMutex
+	items []FilterPreset
+}
+
+func (s *filterPresetState) set(items []FilterPreset) {
+	out := make([]FilterPreset, len(items))
+	copy(out, items)
+	s.mu.Lock()
+	s.items = out
+	s.mu.Unlock()
+}
+
+func (s *filterPresetState) list() []FilterPreset {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]FilterPreset(nil), s.items...)
+}
+
+func (s *filterPresetState) lookup(name string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, p := range s.items {
+		if strings.EqualFold(strings.TrimSpace(p.Name), strings.TrimSpace(name)) {
+			return p.Query, true
+		}
+	}
+	return "", false
+}
+
+// SetFilterPresets installs the saved queries after validating the whole set.
+func (p *Proxy) SetFilterPresets(items []FilterPreset) error {
+	if err := validateFilterPresets(items); err != nil {
+		return err
+	}
+	p.filterPresets.set(items)
+	return nil
+}
+
+// FilterPresets returns a detached copy for editors and config exports.
+func (p *Proxy) FilterPresets() []FilterPreset { return p.filterPresets.list() }
+
+// FilterPreset resolves a saved query by name, case-insensitively.
+func (p *Proxy) FilterPreset(name string) (string, bool) {
+	return p.filterPresets.lookup(name)
 }
 
 // Config returns a detached snapshot of the live configuration.
@@ -37,6 +121,7 @@ func (p *Proxy) Config() ProxyConfig {
 		Throttle:     p.Throttle(),
 		NoCaching:    p.NoCaching(),
 		BlockCookies: p.BlockCookies(),
+		Filters:      p.FilterPresets(),
 	}
 }
 
@@ -60,6 +145,9 @@ func (p *Proxy) ApplyConfig(cfg ProxyConfig) error {
 			return fmt.Errorf("配置集第 %d 条断点无效: %w", i+1, err)
 		}
 	}
+	if err := validateFilterPresets(cfg.Filters); err != nil {
+		return fmt.Errorf("配置集筛选预设无效: %w", err)
+	}
 	return p.applyConfigValidated(cfg, p.Config())
 }
 
@@ -79,6 +167,7 @@ func (p *Proxy) applyConfigValidated(cfg, prev ProxyConfig) error {
 		return fmt.Errorf("配置集节流写入失败: %w", p.restoreConfig(prev, err))
 	}
 	p.SetTools(cfg.NoCaching, cfg.BlockCookies)
+	_ = p.SetFilterPresets(cfg.Filters) // already validated by ApplyConfig
 	return nil
 }
 
@@ -91,6 +180,7 @@ func (p *Proxy) restoreConfig(prev ProxyConfig, cause error) error {
 	p.SetMITMHosts(prev.MITMAllow, prev.MITMBypass)
 	_ = p.SetThrottle(prev.Throttle)
 	p.SetTools(prev.NoCaching, prev.BlockCookies)
+	_ = p.SetFilterPresets(prev.Filters)
 	return cause
 }
 

@@ -42,6 +42,7 @@ func main() {
 	composeMethod := flag.String("compose-method", "GET", "配合 -compose-url：请求方法")
 	composeBody := flag.String("compose-body", "", "配合 -compose-url：请求体")
 	composeHeaders := flag.String("compose-headers", "", "配合 -compose-url：请求头，每行 Key: Value")
+	filterPreset := flag.String("filter-preset", "", "配合 -check：按配置集里的筛选预设名称筛选会话")
 	pinID := flag.Int("pin", 0, "配合 -check：置顶指定 #ID，清空 / 裁剪时保留")
 	unpinID := flag.Int("unpin", 0, "配合 -check：取消指定 #ID 的置顶")
 	importConfig := flag.String("import-config", "", "启动时加载配置集（规则/断点/解密范围/节流/工具）")
@@ -225,7 +226,7 @@ func main() {
 			ReplayConcurrency: *replayConcurrency,
 			ComposeURL:        *composeURL, ComposeMethod: *composeMethod,
 			ComposeBody: *composeBody, ComposeHeaders: *composeHeaders,
-			Pin: *pinID, Unpin: *unpinID,
+			Pin: *pinID, Unpin: *unpinID, FilterPreset: *filterPreset,
 			ReportCSV: *reportCSV, ReportMD: *reportMD,
 			Filter: *checkFilter, Diff: *checkDiff,
 			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
@@ -512,6 +513,7 @@ type replayOptions struct {
 	ComposeHeaders string
 	Pin            int
 	Unpin          int
+	FilterPreset   string
 	ReportCSV      string
 	ReportMD       string
 	// Headless session queries: the same kernel APIs the GUI uses, exposed to
@@ -529,6 +531,17 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 	if err := proxy.SelfTest(); err != nil {
 		fmt.Fprintf(os.Stderr, "自测失败：%v\n", err)
 		return 1
+	}
+	// A saved filter preset resolves to the same structured query the GUI
+	// cycle button applies, so headless and GUI deployments stay aligned.
+	if opts.FilterPreset != "" {
+		query, ok := proxy.FilterPreset(opts.FilterPreset)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "找不到筛选预设 %q\n", opts.FilterPreset)
+			return 1
+		}
+		fmt.Printf("筛选预设 %q → %s\n", opts.FilterPreset, query)
+		opts.Filter = query
 	}
 	// Mutations come before the snapshot so -filter / -report see the same
 	// state the operator asked for in this invocation.

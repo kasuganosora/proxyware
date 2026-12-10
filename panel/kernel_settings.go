@@ -233,6 +233,28 @@ func throttlePresetLabel(t capture.Throttle) string {
 // CycleThrottle walks the named network conditions. The kernel is the single
 // source of truth: the button label is derived from Throttle(), so an
 // external (CLI or test) change is picked up by the per-frame state sync.
+// CycleFilterPreset applies the next saved query from the config set. The
+// config JSON editor is the editing surface; this button is the one-click
+// runtime surface for switching between them.
+func (c *Controller) CycleFilterPreset() {
+	presets := c.proxy.FilterPresets()
+	if len(presets) == 0 {
+		c.postMessage("配置集中还没有筛选预设，可在「配置集」里添加 filters")
+		return
+	}
+	idx := -1
+	for i, p := range presets {
+		if p.Query == strings.TrimSpace(c.query) {
+			idx = i
+			break
+		}
+	}
+	next := presets[(idx+1)%len(presets)]
+	c.setQuery(next.Query)
+	c.postMessage("筛选预设：" + next.Name)
+	c.tree.MarkDirty(c.tree.Root())
+}
+
 func (c *Controller) CycleThrottle() {
 	current := c.proxy.Throttle()
 	idx := 0

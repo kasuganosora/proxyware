@@ -52,6 +52,7 @@ type extras struct {
 	// Session pins: toggle the selected row and filter down to pins.
 	pinBtn          *widget.Button
 	pinnedFilterBtn *widget.Button
+	filterPresetBtn *widget.Button
 	// One-click network tools share the JSON kernel editor.
 	toolsBtn *widget.Button
 	// Configuration presets: one JSON editor for the whole ProxyConfig, plus
@@ -224,6 +225,8 @@ func (c *Controller) initExtras(parent appendable) {
 	e.pinBtn.OnClick(c.ToggleSelectedPin)
 	e.pinnedFilterBtn = widget.NewButton(tree, "仅看置顶", cfg)
 	e.pinnedFilterBtn.OnClick(func() { c.setQuery("is:pinned") })
+	e.filterPresetBtn = widget.NewButton(tree, "筛选预设", cfg)
+	e.filterPresetBtn.OnClick(c.CycleFilterPreset)
 	e.toolsBtn = widget.NewButton(tree, "网络工具", cfg)
 	e.toolsBtn.OnClick(func() { c.openKernelEditor("tools") })
 	e.configBtn = widget.NewButton(tree, "配置集", cfg)
@@ -407,6 +410,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 		e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
+		e.filterPresetBtn,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
@@ -969,6 +973,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 		e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
+		e.filterPresetBtn,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.waterfall, e.waterfallInfo,
 		e.findInput, e.findNext, e.findPrev, e.findClear, e.findInfo,
@@ -1026,11 +1031,13 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.configImportBtn, dx+360, row2+132, 112, 30)
 		c.set(e.pinBtn, dx, row2+170, 112, 30)
 		c.set(e.pinnedFilterBtn, dx+120, row2+170, 112, 30)
+		c.set(e.filterPresetBtn, dx+240, row2+170, 112, 30)
 		if c.kernelEditorMode != "" {
 			// The compact JSON editor replaces the lower action rows so the
 			// same rectangle can host both kernel edit surfaces.
 			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 				e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
+				e.filterPresetBtn,
 				e.kernelStateText, e.kernelStateText2)
 			editorY := row2 + 38
 			c.set(e.kernelEditorInfo, dx, editorY, dw, 22)
@@ -1127,6 +1134,14 @@ func (c *Controller) refreshExtras() {
 		} else {
 			e.pinBtn.SetContent("置顶")
 		}
+		presetLabel := "筛选预设"
+		for _, preset := range c.proxy.FilterPresets() {
+			if preset.Query == strings.TrimSpace(c.query) {
+				presetLabel = shorten(preset.Name, 5)
+				break
+			}
+		}
+		e.filterPresetBtn.SetContent(presetLabel)
 		c.updateKernelState()
 	case "code":
 		c.refreshCodeView()

@@ -1583,10 +1583,17 @@ func (c *Controller) kernelStateSignature() string {
 		fp = ca.Fingerprint()
 	}
 	allow, bypass := c.proxy.MITMHosts()
-	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s|%s|%s", c.proxy.MITMEnabled(), fp,
+	var presets strings.Builder
+	for _, p := range c.proxy.FilterPresets() {
+		presets.WriteString(p.Name)
+		presets.WriteByte('=')
+		presets.WriteString(p.Query)
+		presets.WriteByte(';')
+	}
+	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s|%s|%s|%s", c.proxy.MITMEnabled(), fp,
 		strings.Join(allow, ","), strings.Join(bypass, ","),
 		c.proxy.SpoolDir(), c.proxy.Breakpoints.Timeout(), c.store.AutoSavePath(),
-		c.proxy.Throttle().String(), strings.Join(c.proxy.Tools(), ","))
+		c.proxy.Throttle().String(), strings.Join(c.proxy.Tools(), ","), presets.String())
 }
 
 // syncProxyState reconciles everything the toolbar label depends on. A proxy
@@ -1607,6 +1614,11 @@ func (c *Controller) syncProxyState() bool {
 		// label until the user happens to open the menu again.
 		if c.ex != nil {
 			c.buildContextMenu()
+			// A preset imported out of band must refresh the cycle button's
+			// label even though no Store notification fired.
+			if c.view == "stats" {
+				c.refreshExtras()
+			}
 		}
 		changed = true
 	}
