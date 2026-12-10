@@ -91,6 +91,7 @@ func ParseHAR(path string) ([]*Record, error) {
 			ReqSize:     e.Request.BodySize,
 			RespSize:    e.Response.BodySize,
 			Source:      "har-import",
+			Timing:      timingFromHAR(e.Timings),
 		}
 		if rec.ReqSize < len(reqRaw) {
 			rec.ReqSize = len(reqRaw)
@@ -101,6 +102,19 @@ func ParseHAR(path string) ([]*Record, error) {
 		out = append(out, rec)
 	}
 	return out, nil
+}
+
+// timingFromHAR reads back the phase breakdown written by harTimingFor, so a
+// HAR round-trip keeps the Timeline instead of collapsing it into "wait".
+func timingFromHAR(h harTimings) *Timing {
+	t := &Timing{
+		DNS: h.DNS, Connect: h.Connect, TLS: h.SSL,
+		Send: h.Send, Wait: h.Wait, Receive: h.Receive,
+	}
+	if !t.Measured() {
+		return nil
+	}
+	return t
 }
 
 func harContentBytes(c harContent, post *harPostData) ([]byte, error) {

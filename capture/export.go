@@ -50,6 +50,7 @@ type exportedSession struct {
 	Tags          []string `json:"tags,omitempty"`
 	Frames        []Frame  `json:"frames,omitempty"`
 	BodyPath      string   `json:"body_path,omitempty"`
+	Timing        *Timing  `json:"timing,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -92,6 +93,7 @@ func toExported(r *Record) exportedSession {
 		Tags:          append([]string(nil), r.Tags...),
 		Frames:        append([]Frame(nil), r.Frames...),
 		BodyPath:      r.BodyPath,
+		Timing:        r.Timing,
 	}
 }
 

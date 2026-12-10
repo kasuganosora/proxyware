@@ -151,9 +151,29 @@ type harMessage struct {
 }
 
 type harTimings struct {
+	// HAR 1.2 defines dns/connect/ssl as -1 when they do not apply; tools in
+	// the wild also accept 0, which is what our older exports used for the
+	// unmeasured phases. We only emit them when httptrace measured a phase.
+	DNS     float64 `json:"dns,omitempty"`
+	Connect float64 `json:"connect,omitempty"`
+	SSL     float64 `json:"ssl,omitempty"`
 	Send    float64 `json:"send"`
 	Wait    float64 `json:"wait"`
 	Receive float64 `json:"receive"`
+}
+
+// harTimingFor maps a real phase breakdown onto the HAR timings object. For
+// sessions captured before httptrace (or imported from another tool's HAR
+// without timings) the whole duration stays in wait, as before.
+func harTimingFor(r *Record, defaultMS float64) harTimings {
+	if r.Timing == nil {
+		return harTimings{Wait: defaultMS}
+	}
+	t := r.Timing
+	return harTimings{
+		DNS: t.DNS, Connect: t.Connect, SSL: t.TLS,
+		Send: t.Send, Wait: t.Wait, Receive: t.Receive,
+	}
 }
 
 type harEntry struct {
@@ -263,7 +283,7 @@ func (s *Store) ExportHAR(path string) (int, error) {
 				BodySize:    len(r.RespRaw),
 				RedirectURL: headerValue(r.RespHeaders, "Location"),
 			},
-			Timings: harTimings{Wait: ms},
+			Timings: harTimingFor(r, ms),
 		}
 		if reqPlain != "" {
 			e.Request.PostData = &harPostData{

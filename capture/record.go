@@ -80,6 +80,9 @@ type Record struct {
 	// BodyPath points at a spooled full body when the in-memory preview was
 	// capped. Empty means the whole body fit in ReqRaw/RespRaw.
 	BodyPath string
+	// Timing is the real httptrace phase breakdown of the upstream hop. Nil
+	// for tunnels, rule-synthesised responses and older imports.
+	Timing *Timing
 }
 
 // Frame is one WebSocket frame seen on either direction of an upgraded

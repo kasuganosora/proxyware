@@ -100,6 +100,7 @@ func parseImportJSON(path string) ([]*Record, error) {
 			Tags:        append([]string(nil), e.Tags...),
 			Frames:      append([]Frame(nil), e.Frames...),
 			BodyPath:    e.BodyPath,
+			Timing:      e.Timing,
 		})
 	}
 	return records, nil

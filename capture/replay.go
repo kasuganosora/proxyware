@@ -167,6 +167,7 @@ func (p *Proxy) ReplayCustom(spec ReplaySpec) (int, error) {
 	}
 	id := p.Store.Add(rec)
 
+	req, collector := withTiming(req, start)
 	resp, err := p.transport.RoundTrip(req)
 	if err != nil {
 		msg := err.Error()
@@ -186,10 +187,12 @@ func (p *Proxy) ReplayCustom(spec ReplaySpec) (int, error) {
 	if full < len(raw) {
 		full = len(raw)
 	}
+	total := time.Since(start)
 	p.Store.Complete(id, func(x *Record) {
 		x.Status = fmt.Sprintf("%d", resp.StatusCode)
 		x.Reason = http.StatusText(resp.StatusCode)
-		x.Duration = time.Since(start)
+		x.Duration = total
+		x.Timing = collector.snapshot(total)
 		x.RespHeaders = flattenHeaders(resp.Header)
 		x.RespBody = sanitizeBody(captured)
 		x.RespRaw = append([]byte(nil), captured...)

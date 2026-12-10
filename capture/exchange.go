@@ -44,6 +44,9 @@ type exchange struct {
 	localResponse bool
 	// bodyPath is set when a truncated response was also spooled to disk.
 	bodyPath string
+	// timing is the upstream httptrace collector; nil for short-circuited
+	// (rule/breakpoint) exchanges that never made a real upstream hop.
+	timing *timingCollector
 }
 
 // runExchange reads the request preview, inserts the pending Record, applies
@@ -141,6 +144,11 @@ func (p *Proxy) runExchange(req *http.Request, meta exchangeMeta) (*exchange, er
 		return ex, nil
 	}
 
+	// Attach the phase trace only to a real upstream hop: rule responses and
+	// dropped exchanges must not report invented DNS/TCP/TLS timings.
+	var collector *timingCollector
+	out, collector = withTiming(out, start)
+	ex.timing = collector
 	resp, err := p.transport.RoundTrip(out)
 	if err != nil {
 		msg := err.Error()
@@ -214,10 +222,16 @@ func (e *exchange) installLocalResponse(resp *http.Response) {
 
 // finish completes the Record after the caller has written the response body.
 func (e *exchange) finish(forwarded int) {
+	total := time.Since(e.start)
+	var timing *Timing
+	if e.timing != nil {
+		timing = e.timing.snapshot(total)
+	}
 	e.store.Complete(e.id, func(x *Record) {
 		x.Status = strconv.Itoa(e.status)
 		x.Reason = http.StatusText(e.status)
-		x.Duration = time.Since(e.start)
+		x.Duration = total
+		x.Timing = timing
 		x.RespHeaders = append([]Header(nil), e.respHeaders...)
 		x.RespBody = sanitizeBody(e.prefix)
 		x.RespRaw = append([]byte(nil), e.prefix...)
