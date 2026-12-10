@@ -66,10 +66,14 @@ func TestCLIFilterUsesMetadataKeys(t *testing.T) {
 			RespHeaders: []capture.Header{{Key: "Content-Type", Value: "application/json"}},
 			Tags:        []string{"重点"}, Note: "排查"},
 		{ID: 2, Method: "GET", Host: "api.example.com", Status: "500", Proto: "HTTP/2.0",
-			MITM: true, Source: "replay", ReplayOf: 1},
+			MITM: true, Source: "replay", ReplayOf: 1, ClientAddr: "127.0.0.1:52001",
+			RuleHits: []string{"map-api"}, Breakpoint: "bp-response",
+			Tools: []string{capture.ToolBlockCookies}},
 	}
 	for _, q := range []string{"type:json", "tag:重点", "note:排查", "protocol:h2",
-		"flag:mitm", "flag:replay", "flag:error", "proto:http"} {
+		"flag:mitm", "flag:replay", "flag:error", "proto:http",
+		"client:127.0.0.1", "rule:map-api", "bp:response", "tool:cookie",
+		"client:127.0.0.1 rule:map-api tool:cookie"} {
 		if code := printFilteredSessions(records, q); code != 0 {
 			t.Errorf("CLI filter %q returned %d", q, code)
 		}
@@ -81,5 +85,22 @@ func TestCLIFilterUsesMetadataKeys(t *testing.T) {
 	}
 	if n := store.DeleteMatching(capture.ParseFilter("tag:重点")); n != 1 || store.Len() != 1 {
 		t.Errorf("-delete-matching with a tag removed %d (remaining %d)", n, store.Len())
+	}
+}
+
+// The toolbar hint is too narrow to list every key at 2x DPI, so -filter's
+// help text is the discoverable catalogue for the provenance keys.
+func TestCLIFilterHelpListsProvenanceKeys(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"client:127", "rule:map", "tool:cookie", "bp:", "flag:mitm"} {
+		if !strings.Contains(string(src), key) {
+			t.Errorf("-filter help no longer documents %q", key)
+		}
+	}
+	if !strings.Contains(string(src), `flag.String("filter"`) {
+		t.Error("-filter flag declaration is missing")
 	}
 }

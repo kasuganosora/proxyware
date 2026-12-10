@@ -1508,7 +1508,9 @@ func (c *Controller) updateTabs() {
 	case "paused":
 		c.hintText.SetText("暂停：编辑文本 → 放行 / 丢弃")
 	default:
-		c.hintText.SetText("过滤 status:4 · tag:重点 · flag:mitm")
+		// At 2x DPI only half of the logical hint width is usable by the
+		// text shaper; a longer key list was clipped mid-word in real frames.
+		c.hintText.SetText("status:4 · tag:重点")
 	}
 }
 

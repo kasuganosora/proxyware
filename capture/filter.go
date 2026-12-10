@@ -27,6 +27,13 @@ type Filter struct {
 	Tag         string
 	Note        string
 	Flag        string
+	// Provenance and modification provenance: which client sent it, which
+	// rule / breakpoint / network tool touched it. These values were already
+	// in FilterText but could not be constrained to their own field.
+	Client     string
+	Rule       string
+	Breakpoint string
+	Tool       string
 
 	// Numeric range constraints. A zero bound means "no limit", which lets a
 	// plain query and the default slider positions stay inert. Duration is in
@@ -43,6 +50,7 @@ func (f Filter) IsStructured() bool {
 	return f.Host != "" || f.Method != "" || f.Status != "" || f.Body != "" ||
 		f.Scheme != "" || f.Source != "" || f.ID > 0 || f.ContentType != "" ||
 		f.Protocol != "" || f.Tag != "" || f.Note != "" || f.Flag != "" ||
+		f.Client != "" || f.Rule != "" || f.Breakpoint != "" || f.Tool != "" ||
 		f.MinDuration > 0 || f.MaxDuration > 0 || f.MinSize > 0 || f.MaxSize > 0
 }
 
@@ -80,6 +88,14 @@ func ParseFilter(query string) Filter {
 		// "http://x" must stay free text.
 		case "protocol":
 			f.Protocol = normaliseProtocolFilter(value)
+		case "client", "from":
+			f.Client = value
+		case "rule", "rule-hit":
+			f.Rule = value
+		case "breakpoint", "bp":
+			f.Breakpoint = value
+		case "tool":
+			f.Tool = value
 		case "tag":
 			f.Tag = value
 		case "note":
@@ -294,6 +310,18 @@ func (f Filter) Match(r *Record) bool {
 	if f.Flag != "" && !filterFlagMatches(r, f.Flag) {
 		return false
 	}
+	if f.Client != "" && !strings.Contains(strings.ToLower(r.ClientAddr), f.Client) {
+		return false
+	}
+	if f.Rule != "" && !filterListMatches(f.Rule, r.RuleHits) {
+		return false
+	}
+	if f.Breakpoint != "" && !strings.Contains(strings.ToLower(r.Breakpoint), f.Breakpoint) {
+		return false
+	}
+	if f.Tool != "" && !filterListMatches(normaliseToolFilter(f.Tool), r.Tools) {
+		return false
+	}
 	if f.Body != "" {
 		hay := strings.ToLower(r.ReqBody + "\n" + r.RespBody)
 		if !strings.Contains(hay, f.Body) {
@@ -321,6 +349,30 @@ func normaliseProtocolFilter(v string) string {
 		return "websocket"
 	case "connect", "https/connect":
 		return "https/connect"
+	}
+	return v
+}
+
+// filterListMatches applies a lowercased needle to a list of labels. The
+// needle is already lowercased by ParseFilter; labels are matched case
+// insensitively so Chinese tool names and ASCII rule names behave the same.
+func filterListMatches(needle string, values []string) bool {
+	for _, v := range values {
+		if strings.Contains(strings.ToLower(v), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// normaliseToolFilter lets people type the English tool names used in the
+// Charles/Proxyman UI while the recorded labels stay human-readable Chinese.
+func normaliseToolFilter(v string) string {
+	switch v {
+	case "nocaching", "no-caching", "no_cache", "cache", "caching", "nocache":
+		return strings.ToLower(ToolNoCaching)
+	case "blockcookies", "block-cookies", "no-cookies", "cookie", "cookies":
+		return strings.ToLower(ToolBlockCookies)
 	}
 	return v
 }
