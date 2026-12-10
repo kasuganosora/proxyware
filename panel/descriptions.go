@@ -9,11 +9,12 @@ import (
 	"github.com/kasuganosora/ui/widget"
 )
 
-// Descriptions.Draw uses a 36px title band plus one 36px row per column
-// group. Two columns keep the value half wide enough for a full host:port at
-// 2x DPI; three columns clipped it to "127.0.0.1...". Six items then occupy
-// three rows, so 144px shows every pair without clipping the last row.
-const descPanelH float32 = 144
+// The library's Descriptions now derives both its title band and its rows
+// from widget.CompactRowHeight (12pt caption -> 24pt). Two columns keep the
+// value half wide enough for a full host:port at 2x DPI; three columns
+// clipped it to "127.0.0.1...". Six items occupy three rows, so one 24pt
+// band + three 24pt rows = 96pt shows every pair without clipping.
+const descPanelH float32 = 96
 
 func (c *Controller) descVisible() bool {
 	return c.frame != nil && c.frame.desc != nil &&
@@ -79,9 +80,9 @@ func shortStatusLabel(r *capture.Record) string {
 }
 
 // syncRequestHeaders fills the left pane's Key/Value table from the selected
-// session's request headers. Descriptions.Draw uses a 36pt title band and
-// 36pt rows, so only the rows that actually fit are handed to the widget;
-// the value and label columns are clipped to their measured budgets.
+// session's request headers. Only the rows that fit the widget's real
+// header band and row rhythm are handed to it, so a denser library row
+// height automatically shows more headers without a second hardcoded 36.
 func (c *Controller) syncRequestHeaders() {
 	d := c.frame.reqDesc
 	if d == nil {
@@ -102,7 +103,7 @@ func (c *Controller) syncRequestHeaders() {
 	colW := b.Width / float32(d.Columns())
 	labelW := colW*0.4 - c.cfg.SpaceSM*2
 	valueW := colW - colW*0.4 - c.cfg.SpaceSM*2
-	rows := int((b.Height - 36) / 36)
+	rows := int((b.Height - d.HeaderHeight()) / d.RowHeight())
 	if rows < 0 {
 		rows = 0
 	}

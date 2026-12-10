@@ -153,9 +153,12 @@ func TestProxymanRegionsMatchReferenceLayout(t *testing.T) {
 	if divider.Width <= 0 || divider.X < req.X+req.Width-1 || divider.X > resp.X {
 		t.Errorf("pane divider is not between the two panes: %+v", divider)
 	}
-	if c.frame.reqDesc.Title() != "Request" || c.frame.reqDesc.Columns() != 1 {
-		t.Errorf("Request pane is not a one-pair-per-row Key/Value table: title=%q columns=%d",
-			c.frame.reqDesc.Title(), c.frame.reqDesc.Columns())
+	// The "Request" caption belongs to the pane tab, not to a second title
+	// band above the Key/Value rows.
+	if c.frame.reqDesc.Title() != "" || c.frame.reqDesc.HeaderHeight() != 0 ||
+		c.frame.reqDesc.Columns() != 1 {
+		t.Errorf("Request pane is not a borderless one-pair-per-row table: title=%q header=%.0f columns=%d",
+			c.frame.reqDesc.Title(), c.frame.reqDesc.HeaderHeight(), c.frame.reqDesc.Columns())
 	}
 	if !c.splitPanesActive() {
 		t.Error("default Text view should show the split panes")

@@ -50,6 +50,7 @@ func chromeWidgets(c *Controller) []widget.Widget {
 		c.toggleBtn, c.clearBtn, c.testBtn, c.replayBtn, c.exportBtn,
 		c.filterAll, c.filterErr, c.filterTun, c.reqTab, c.respTab,
 		c.reqTabsText, c.respTabsText, c.table, c.textView, c.hexView,
+		c.sidebarTitle, c.sidebarSaved, c.sidebarAll, c.sidebarPin, c.sidebarDomains,
 		c.frame.desc, c.frame.reqDesc,
 		c.rpID, c.rpMethod, c.rpURL, c.rpHeaders, c.rpBody,
 		c.rpLoad, c.rpSend, c.rpReset, c.rpInfo, c.rpCount,

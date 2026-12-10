@@ -30,14 +30,13 @@ const (
 	// Proxyman-style chrome: a 36pt window toolbar, a 28pt filter/tab row,
 	// a Favorites sidebar, a compact 24pt table and two inspector panes.
 	toolbarH   float32 = 64
-	toolbarRow float32 = 36
-	statusH    float32 = 24
-	sidebarW   float32 = 150
-	paneTabH   float32 = 40
-	// paneHeaderH covers the Request/Response tab row plus the two
-	// inspector info lines in the Response pane.
-	paneHeaderH float32 = 72
-	rowH        float32 = 24
+	toolbarRow float32 = ctlXL
+	statusH    float32 = ctlRegular
+	sidebarW   float32 = 160
+	paneTabH   float32 = 40 // widget.Tabs' fixed tabHeaderHeight
+	// paneHeaderH = tab band (24) + summary (20) + metrics (20) + four
+	// 4pt gaps, so the inspector starts on an 8pt boundary.
+	paneHeaderH float32 = 80
 )
 
 // On-disk paths shared by the GUI file actions and the CLI persistence flags.
@@ -59,8 +58,11 @@ type Controller struct {
 	store *capture.Store
 	proxy *capture.Proxy
 
-	root        widget.Widget
-	frame       *frameSkeleton
+	root  widget.Widget
+	frame *frameSkeleton
+	// tableRowH is the font-coupled list row height, shared by the virtual
+	// scroll math and the Table itself (Proxyman's 22+(fontSize-11)*2).
+	tableRowH   float32
 	toolbarBg   *widget.Div
 	detailBg    *widget.Div
 	statusBg    *widget.Div
@@ -238,7 +240,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	}
 
 	c := &Controller{
-		tree: tree, cfg: cfg,
+		tree: tree, cfg: cfg, tableRowH: widget.CompactRowHeight(cfg, cfg.FontSize),
 		store: store, proxy: proxy, root: root, frame: f,
 		selected: -1, mode: "response", view: "text",
 		messages:     make(chan string, 16),
@@ -300,9 +302,20 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.sidebarSaved = widget.NewText(tree, "Saved", cfg)
 	c.sidebarSaved.SetFontSize(12)
 	c.sidebarSaved.SetColor(textMuted)
-	c.sidebarAll = widget.NewButton(tree, "All", cfg)
-	c.sidebarPin = widget.NewButton(tree, "Pin", cfg)
-	c.sidebarDomains = widget.NewButton(tree, "Domains", cfg)
+	// Favorites rows are Proxyman-style source-list items: text-only,
+	// left-aligned, 24pt tall. Bounded push buttons with 16pt label insets
+	// made a three-row nav read like a settings form.
+	for _, row := range []struct {
+		btn   **widget.Button
+		label string
+	}{
+		{&c.sidebarAll, "All"}, {&c.sidebarPin, "Pin"}, {&c.sidebarDomains, "Domains"},
+	} {
+		b := widget.NewButton(tree, row.label, cfg)
+		b.SetVariant(widget.ButtonText)
+		b.SetAlign(widget.ButtonAlignLeft)
+		*row.btn = b
+	}
 	c.sidebarAll.OnClick(func() { c.setQuick("") })
 	c.sidebarPin.OnClick(func() { c.setQuery("is:pinned") })
 	c.sidebarDomains.OnClick(func() { c.setView("hosts") })
@@ -404,7 +417,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		{ColKey: "duration", Title: "耗时", Width: 84, Align: widget.TableAlignRight, Sorter: true},
 		{ColKey: "size", Title: "大小", Width: 96, Align: widget.TableAlignRight, Sorter: true},
 	}, &tableCfg)
-	c.table.SetRowHeight(rowH)
+	c.table.SetRowHeight(c.tableRowH)
 	c.table.SetStripe(true)
 	c.table.SetBordered(false)
 	c.table.SetHover(true)
@@ -460,7 +473,7 @@ func (c *Controller) wire() {
 		c.scrollY += e.WheelDY * 40
 		maxScroll := float32(0)
 		if n := len(c.visible); n > 1 {
-			maxScroll = float32(n-1) * rowH
+			maxScroll = float32(n-1) * c.tableRowH
 		}
 		if c.scrollY < 0 {
 			c.scrollY = 0
@@ -1283,12 +1296,18 @@ func (c *Controller) place(w, h float32) {
 	c.set(c.hintText, 248, row2Y+4, hintW, 22)
 	c.clipHint()
 
-	// Favorites sidebar, spanning the whole body like Proxyman's source list.
-	c.set(c.sidebarTitle, 12, bodyTop+10, m.sidebarW-24, 22)
-	c.set(c.sidebarSaved, 12, bodyTop+38, m.sidebarW-24, 22)
-	c.set(c.sidebarAll, 12, bodyTop+64, m.sidebarW-24, 26)
-	c.set(c.sidebarPin, 12, bodyTop+96, m.sidebarW-24, 26)
-	c.set(c.sidebarDomains, 12, bodyTop+128, m.sidebarW-24, 26)
+	// Favorites sidebar, spanning the whole body like Proxyman's source
+	// list: 8pt content inset, 20pt section captions and a 24pt row on a
+	// 28pt (24 + 4) rhythm. The old 26pt buttons on a 32pt rhythm had
+	// three different margins (12/10/6) and read as a form, not a list.
+	const sideStep = ctlRegular + space1
+	sideX, sideW := space2, m.sidebarW-2*space2
+	c.set(c.sidebarTitle, sideX, bodyTop+space2, sideW, ctlSmall)
+	c.set(c.sidebarSaved, sideX, bodyTop+space2+ctlSmall+space2, sideW, ctlSmall)
+	sideRow0 := bodyTop + space2 + 2*ctlSmall + space2 + space2
+	c.set(c.sidebarAll, sideX, sideRow0, sideW, ctlRegular)
+	c.set(c.sidebarPin, sideX, sideRow0+sideStep, sideW, ctlRegular)
+	c.set(c.sidebarDomains, sideX, sideRow0+2*sideStep, sideW, ctlRegular)
 
 	c.set(c.statusText, 12, statusTop+4, w-24, statusH-8)
 
@@ -1300,13 +1319,17 @@ func (c *Controller) place(w, h float32) {
 		// pane labels start 4pt lower to keep the blue rule off their caps.
 		// 8pt inset keeps both rounded tab buttons off the vertical pane
 		// divider and off the left edge of the main column.
-		const paneInset = 8.0
-		c.set(c.respTab, respX+paneInset, detailY+4, 104, 24)
-		c.set(c.respTabsText, respX+120, detailY+7, paneW-128, 20)
-		c.set(c.metaText, respX+paneInset, detailY+30, paneW-16, 20)
-		c.set(c.metricsText, respX+paneInset, detailY+52, paneW-16, 20)
-		c.set(c.reqTab, dx+paneInset, detailY+4, 92, 24)
-		c.set(c.reqTabsText, dx+108, detailY+7, paneW-116, 20)
+		// One 4pt gap between the three bands of the header, on the same
+		// rhythm as the 4pt spacing scale. Previously the 24pt tab band,
+		// two 20pt captions and the inspector were offset by 4/30/52/72,
+		// i.e. 2pt then 2pt then 0pt of air.
+		const inset = space2
+		c.set(c.respTab, respX+inset, detailY+space1, 104, ctlRegular)
+		c.set(c.respTabsText, respX+inset+104+space2, detailY+space1+2, paneW-120, ctlSmall)
+		c.set(c.metaText, respX+inset, detailY+space6+space2, paneW-2*inset, ctlSmall)
+		c.set(c.metricsText, respX+inset, detailY+space8+ctlSmall+space1, paneW-2*inset, ctlSmall)
+		c.set(c.reqTab, dx+inset, detailY+space1, 92, ctlRegular)
+		c.set(c.reqTabsText, dx+inset+92+space2, detailY+space1+2, paneW-108, ctlSmall)
 		c.fitTabsHints()
 	} else {
 		for _, wgt := range []widget.Widget{c.reqTab, c.respTab,
@@ -1324,7 +1347,9 @@ func (c *Controller) place(w, h float32) {
 	inspectorX, inspectorW := dx, dw
 	inspectorY := detailY
 	if split {
-		inspectorX, inspectorW = respX, paneW
+		// 8pt of pane inset plus PlainTextView's own 8pt text pad gives
+		// the 16pt content margin the macOS layout guidelines ask for.
+		inspectorX, inspectorW = respX+space2, paneW-2*space2
 		inspectorY = detailY + paneHeaderH
 	}
 	contentH := detailY + detailH - inspectorY - descH
@@ -1364,7 +1389,8 @@ func (c *Controller) place(w, h float32) {
 	}
 	if c.frame != nil && c.frame.reqDesc != nil {
 		if split {
-			c.set(c.frame.reqDesc, dx+8, detailY+28, paneW-16, detailH-28)
+			c.set(c.frame.reqDesc, dx+space2, detailY+ctlRegular+space2,
+				paneW-2*space2, detailH-ctlRegular-space2)
 		} else {
 			c.set(c.frame.reqDesc, 0, 0, 0, 0)
 		}

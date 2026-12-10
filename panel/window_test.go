@@ -540,16 +540,19 @@ func TestCSSFrameDrivesMainLayout(t *testing.T) {
 		want frameDims
 	}{
 		{"toolbar", dimsOf(tree, c.frame.toolbar), frameDims{0, 0, 1280, 64}},
-		{"sidebar", dimsOf(tree, c.frame.sidebar), frameDims{0, 64, 150, 712}},
+		{"sidebar", dimsOf(tree, c.frame.sidebar), frameDims{0, 64, sidebarW, 712}},
 		{"body", dimsOf(tree, c.frame.body), frameDims{0, 64, 1280, 712}},
-		{"left", dimsOf(tree, c.frame.left), frameDims{150, 64, 1130, 341.8}},
-		{"detail", dimsOf(tree, c.frame.detail), frameDims{150, 405.8, 1130, 370.2}},
+		{"left", dimsOf(tree, c.frame.left), frameDims{sidebarW, 64, 1280 - sidebarW, 341.8}},
+		{"detail", dimsOf(tree, c.frame.detail), frameDims{sidebarW, 405.8, 1280 - sidebarW, 370.2}},
 		{"status", dimsOf(tree, c.frame.status), frameDims{0, 776, 1280, 24}},
-		{"table follows CSS list", dimsOf(tree, c.table), frameDims{150, 64, 1130, 341.8}},
-		{"inspector form box", dimsOf(tree, c.frame.form), frameDims{150, 445.8, 1130, 330.2}},
+		{"table follows CSS list", dimsOf(tree, c.table), frameDims{sidebarW, 64, 1280 - sidebarW, 341.8}},
+		{"inspector form box", dimsOf(tree, c.frame.form), frameDims{sidebarW, 445.8, 1280 - sidebarW, 330.2}},
 		// The find bar shares the inspector tab strip, so the Response body
-		// starts right after the pane tab row and the two info lines.
-		{"text view below pane header", dimsOf(tree, c.textView), frameDims{715.5, 445.8 + paneHeaderH, 564.5, 258.2}},
+		// starts below the pane header with an 8pt content inset on both
+		// sides (16pt once PlainTextView adds its own text pad).
+		{"text view below pane header", dimsOf(tree, c.textView),
+			frameDims{sidebarW + (1280-sidebarW-1)/2 + 1 + space2,
+				445.8 + paneHeaderH, (1280-sidebarW-1)/2 - 2*space2, 250.2}},
 	}
 	for _, ck := range checks {
 		near(t, ck.name+" X", ck.got.x, ck.want.x)
@@ -574,7 +577,7 @@ func TestCSSFrameDrivesMainLayout(t *testing.T) {
 	near(t, "list pane after ratio change", c.frame.left.Bounds().Height, 498.4)
 	near(t, "table follows ratio change", c.table.Bounds().Height, 498.4)
 	near(t, "detail fills the rest", c.frame.detail.Bounds().Height, 213.6)
-	near(t, "list keeps the content width", c.table.Bounds().Width, 1130)
+	near(t, "list keeps the content width", c.table.Bounds().Width, 1280-sidebarW)
 }
 
 type frameDims struct{ x, y, w, h float32 }

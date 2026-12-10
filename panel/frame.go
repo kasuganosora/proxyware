@@ -23,7 +23,7 @@ const frameHTML = `
   #root { display:flex; flex-direction:column; width:100%; height:100%; background-color:#1E1E1E; }
   #frame-toolbar { height:64px; flex-shrink:0; background-color:#2D2D30; }
   #frame-body { display:flex; flex-direction:row; flex-grow:1; min-height:0; }
-  #frame-sidebar { width:150px; flex-shrink:0; background-color:#252526; }
+  #frame-sidebar { width:160px; flex-shrink:0; background-color:#252526; }
   #frame-main { display:flex; flex-direction:column; flex-grow:1; min-width:0; }
   #frame-left { flex-basis:48%; flex-grow:0; flex-shrink:0; }
   #frame-detail { flex-grow:1; background-color:#252526; display:flex; flex-direction:column; padding:40px 0 0 0; min-height:0; }
@@ -112,8 +112,11 @@ func newFrame(doc *ui.Document) *frameSkeleton {
 		panic("frame element #request-headers is not a Descriptions")
 	}
 	// Proxyman's Request pane is one Key/Value pair per row with no card
-	// border, so the declarative tag's "columns" attribute is 1 here.
-	reqDesc.SetTitle("Request")
+	// border, so the declarative tag's "columns" attribute is 1 here. The
+	// pane already has a "Request" tab; repeating it as a 24pt title band
+	// above the rows doubled the caption and wasted a whole row of space.
+	reqDesc.SetTitle("")
+	reqDesc.SetHeaderHeight(0)
 	durRange, ok := must("duration-range", doc.QueryByID("duration-range")).(*widget.RangeInput)
 	if !ok {
 		panic("frame element #duration-range is not a RangeInput")
