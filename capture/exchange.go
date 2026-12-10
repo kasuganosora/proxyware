@@ -35,6 +35,7 @@ type exchange struct {
 	prefix      []byte
 	trunc       bool
 	ruleHits    []string
+	tools       []string
 	breakpoint  string
 	// dropped is set when a breakpoint discarded the exchange. resp is nil in
 	// that case and the caller must not try to write a body.
@@ -167,6 +168,7 @@ func (p *Proxy) runExchange(req *http.Request, meta exchangeMeta) (ex *exchange,
 			x.RespBody = msg
 			x.RespSize = len(msg)
 			x.RuleHits = append([]string(nil), ex.ruleHits...)
+			x.Tools = append([]string(nil), ex.tools...)
 			x.Breakpoint = ex.breakpoint
 		})
 		return ex, err
@@ -246,6 +248,7 @@ func (e *exchange) finish(forwarded int) {
 		x.RespTrunc = e.trunc
 		x.RespSize = forwarded
 		x.RuleHits = append([]string(nil), e.ruleHits...)
+		x.Tools = append([]string(nil), e.tools...)
 		x.Breakpoint = e.breakpoint
 		x.BodyPath = e.bodyPath
 	})

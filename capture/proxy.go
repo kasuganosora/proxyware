@@ -64,6 +64,8 @@ type Proxy struct {
 	throttleMu sync.RWMutex
 	throttle   Throttle
 
+	tools toolState
+
 	pacMu sync.RWMutex
 	pac   *SystemProxyConfig
 

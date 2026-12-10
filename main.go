@@ -38,6 +38,8 @@ func main() {
 	replayCount := flag.Int("replay-count", 1, "配合 -replay：Advanced Repeat 发送次数（上限 100）")
 	replayInterval := flag.Int("replay-interval", 0, "配合 -replay：每次发送间隔，单位毫秒")
 	replayConcurrency := flag.Int("replay-concurrency", 1, "配合 -replay：同时在途的发送数（上限 16）")
+	noCaching := flag.Bool("no-caching", false, "网络工具：移除条件请求与缓存头，强制不缓存")
+	blockCookies := flag.Bool("block-cookies", false, "网络工具：移除请求 Cookie 与响应 Set-Cookie")
 	throttlePreset := flag.String("throttle", "off", "网络节流预设：off/4g/3g/slow-3g/edge/56k")
 	throttleLatency := flag.Int("throttle-latency", 0, "覆盖节流预设的客户端延迟，单位毫秒")
 	throttleRate := flag.Int("throttle-rate", 0, "覆盖节流预设的客户端带宽，单位 B/s（0 = 不限）")
@@ -135,6 +137,8 @@ func main() {
 		CADir:            *caDir,
 		MITMHosts:        *mitmHosts,
 		MITMBypass:       *mitmBypass,
+		NoCaching:        *noCaching,
+		BlockCookies:     *blockCookies,
 		ThrottlePreset:   *throttlePreset,
 		ThrottleLatency:  time.Duration(*throttleLatency) * time.Millisecond,
 		ThrottleRate:     *throttleRate,
@@ -181,7 +185,7 @@ func main() {
 			ID: *replayID, Method: *replayMethod, URL: *replayURL, Body: *replayBody,
 			ReplayCount: *replayCount, ReplayInterval: *replayInterval,
 			ReplayConcurrency: *replayConcurrency,
-			ReportCSV: *reportCSV, ReportMD: *reportMD,
+			ReportCSV:         *reportCSV, ReportMD: *reportMD,
 			Filter: *checkFilter, Diff: *checkDiff,
 			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
 			Timing:  *checkTiming,
@@ -314,6 +318,9 @@ type proxyOptions struct {
 	CADir            string
 	MITMHosts        string
 	MITMBypass       string
+	// One-click network tools, applied to both halves of every exchange.
+	NoCaching    bool
+	BlockCookies bool
 	// Network-condition simulation: a preset, optionally overridden by an
 	// explicit latency / bandwidth for scripted diagnostics.
 	ThrottlePreset  string
@@ -357,6 +364,12 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 		}
 		p.SetMITMHosts(splitList(o.MITMHosts), splitList(o.MITMBypass))
 		fmt.Println(p.CA().InstallGuide())
+	}
+	if o.NoCaching {
+		p.SetNoCaching(true)
+	}
+	if o.BlockCookies {
+		p.SetBlockCookies(true)
 	}
 	// Explicit values override the named preset, so "-throttle 3g
 	// -throttle-latency 1000" is a valid custom profile.
@@ -443,10 +456,10 @@ func applyStoreOptions(store *capture.Store, opts storeOptions) error {
 // replayOptions carries the CLI form of "specify a request": pick a captured
 // session by #ID, then optionally override any part of the request.
 type replayOptions struct {
-	ID        int
-	Method    string
-	URL       string
-	Body      string
+	ID     int
+	Method string
+	URL    string
+	Body   string
 	// Advanced Repeat: the CLI form of the GUI's 次数 / 间隔 / 并发 row.
 	ReplayCount       int
 	ReplayInterval    int // milliseconds
@@ -473,6 +486,9 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 	fmt.Printf("代理 %s 抓取到 %d 条会话：\n", proxy.ListenAddr(), len(records))
 	if t := proxy.Throttle(); t.Enabled() {
 		fmt.Printf("网络节流：%s\n", t.Label())
+	}
+	if tools := proxy.Tools(); len(tools) > 0 {
+		fmt.Printf("网络工具：%s\n", strings.Join(tools, " · "))
 	}
 	for _, r := range records {
 		fmt.Printf("  #%-2d %-7s %-42s %-10s %-9s %s\n",

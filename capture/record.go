@@ -72,6 +72,9 @@ type Record struct {
 	RuleHits []string
 	// Breakpoint names the breakpoint that paused this exchange, if any.
 	Breakpoint string
+	// Tools lists the one-click network tools (无缓存 / 屏蔽 Cookie) that
+	// modified this exchange, in the order they were applied.
+	Tools []string
 	// Note / Tags are user annotations persisted with the session.
 	Note string
 	Tags []string
@@ -241,7 +244,7 @@ func (r *Record) FilterText() string {
 		r.Method, r.Host, r.Path, r.URL, r.Status, r.Reason, r.Scheme, r.Source,
 		r.ReplayLabel(), r.ProtocolLabel(), r.ContentTypeLabel(),
 		r.Note, strings.Join(r.Tags, " "), strings.Join(r.RuleHits, " "),
-		r.Breakpoint, r.ClientAddr,
+		strings.Join(r.Tools, " "), r.Breakpoint, r.ClientAddr,
 	}, " "))
 }
 

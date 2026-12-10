@@ -24,6 +24,7 @@ func (p *Proxy) applyRequestFeatures(ex *exchange, out *http.Request, reqCapture
 			return &featureShort{resp: resp}
 		}
 	}
+	p.applyRequestTools(ex, out)
 	if p.Breakpoints != nil {
 		edit, action, name := p.Breakpoints.Intercept("request", ex.id, out, nil, reqCapture)
 		if name != "" {
@@ -48,6 +49,7 @@ func (p *Proxy) applyResponseFeatures(ex *exchange, out *http.Request, resp *htt
 	if p.Rules != nil {
 		ex.ruleHits = append(ex.ruleHits, p.Rules.ApplyResponse(out, resp)...)
 	}
+	p.applyResponseTools(ex, resp)
 	if p.Breakpoints == nil || !p.Breakpoints.hasResponseRule(out) {
 		return nil
 	}

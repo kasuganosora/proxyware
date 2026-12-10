@@ -96,6 +96,7 @@ func parseImportJSON(path string) ([]*Record, error) {
 			ClientAddr:  e.ClientAddr,
 			RuleHits:    append([]string(nil), e.RuleHits...),
 			Breakpoint:  e.Breakpoint,
+			Tools:       append([]string(nil), e.Tools...),
 			Note:        e.Note,
 			Tags:        append([]string(nil), e.Tags...),
 			Frames:      append([]Frame(nil), e.Frames...),

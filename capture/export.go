@@ -46,6 +46,7 @@ type exportedSession struct {
 	ClientAddr    string   `json:"client_addr,omitempty"`
 	RuleHits      []string `json:"rule_hits,omitempty"`
 	Breakpoint    string   `json:"breakpoint,omitempty"`
+	Tools         []string `json:"tools,omitempty"`
 	Note          string   `json:"note,omitempty"`
 	Tags          []string `json:"tags,omitempty"`
 	Frames        []Frame  `json:"frames,omitempty"`
@@ -89,6 +90,7 @@ func toExported(r *Record) exportedSession {
 		ClientAddr:    r.ClientAddr,
 		RuleHits:      append([]string(nil), r.RuleHits...),
 		Breakpoint:    r.Breakpoint,
+		Tools:         append([]string(nil), r.Tools...),
 		Note:          r.Note,
 		Tags:          append([]string(nil), r.Tags...),
 		Frames:        append([]Frame(nil), r.Frames...),
