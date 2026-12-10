@@ -817,7 +817,29 @@ func (c *Controller) cellValue(r *capture.Record, key string) string {
 	return ""
 }
 
-// sortVisible applies the same ordering Table used for its own row strings.
+// sortValue returns the comparison value behind a column. Table itself sorts
+// its row strings lexicographically, which puts "10" before "2" and "100B"
+// before "20B". refresh() re-sets the rows from c.visible after every
+// OnSortChange, so the controller's numeric order is the one actually painted
+// and the row-index → record-index mapping stays valid.
+func (c *Controller) sortValue(r *capture.Record, key string) (num float64, text string, numeric bool) {
+	switch key {
+	case "id":
+		return float64(r.ID), "", true
+	case "size":
+		return float64(r.RespSize), "", true
+	case "status":
+		if code, err := strconv.Atoi(r.Status); err == nil {
+			return float64(code), "", true
+		}
+		// TUNNEL / ERR sessions have no numeric code; keep them in the
+		// textual tail of the ordering rather than pretending to be 0.
+		return 0, c.cellValue(r, key), false
+	}
+	return 0, c.cellValue(r, key), false
+}
+
+// sortVisible orders the same visible set that SetRows will render.
 func (c *Controller) sortVisible() {
 	e := c.ex
 	if e == nil || e.sortKey == "" {
@@ -836,12 +858,26 @@ func (c *Controller) sortVisible() {
 	key := e.sortKey
 	desc := e.sortDesc
 	sort.SliceStable(c.visible, func(i, j int) bool {
-		a := c.cellValue(&c.records[c.visible[i]], key)
-		b := c.cellValue(&c.records[c.visible[j]], key)
-		if desc {
-			return a > b
+		an, at, aNum := c.sortValue(&c.records[c.visible[i]], key)
+		bn, bt, bNum := c.sortValue(&c.records[c.visible[j]], key)
+		if aNum && bNum {
+			if an == bn {
+				return false
+			}
+			if desc {
+				return an > bn
+			}
+			return an < bn
 		}
-		return a < b
+		if aNum != bNum {
+			// Numeric codes always precede the textual ERR / TUNNEL labels
+			// in ascending order, and follow them in descending order.
+			return aNum != desc
+		}
+		if desc {
+			return at > bt
+		}
+		return at < bt
 	})
 }
 

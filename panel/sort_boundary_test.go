@@ -1,0 +1,135 @@
+package panel
+
+import (
+	"fmt"
+	"testing"
+
+	"proxyware/capture"
+
+	"github.com/kasuganosora/ui/core"
+	"github.com/kasuganosora/ui/event"
+)
+
+func sortFixture(t *testing.T) *Controller {
+	t.Helper()
+	c := newKernelController(t)
+	// Twelve sessions make the lexicographic ID trap visible: "10" < "2".
+	sizes := []int{9, 100, 20, 3000, 512, 4096, 33, 700, 11, 2048, 80, 150}
+	for i, n := range sizes {
+		status := fmt.Sprintf("%d", 200+i%3*100)
+		if i == 11 {
+			status = "TUNNEL"
+		}
+		c.store.Add(&capture.Record{Method: "GET", Host: "h.example.com",
+			Path: fmt.Sprintf("/p%d", i), Status: status, RespSize: n,
+			Tunnel: i == 11})
+	}
+	c.refresh()
+	c.place(1280, 800)
+	return c
+}
+
+func sortVisibleIDs(c *Controller) []int {
+	out := make([]int, 0, len(c.visible))
+	for _, i := range c.visible {
+		out = append(out, c.records[i].ID)
+	}
+	return out
+}
+
+func visibleSizes(c *Controller) []int {
+	out := make([]int, 0, len(c.visible))
+	for _, i := range c.visible {
+		out = append(out, c.records[i].RespSize)
+	}
+	return out
+}
+
+// Table sorts its row strings lexicographically, but the controller re-sets
+// those rows from c.visible on every OnSortChange. Numeric columns must use
+// their underlying numbers so the painted order is 2 < 10 and 20B < 100B.
+func TestNumericColumnsSortByValueNotLabel(t *testing.T) {
+	c := sortFixture(t)
+	c.ex.sortKey, c.ex.sortDesc = "id", false
+	c.refresh()
+	want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+	got := sortVisibleIDs(c)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ID order = %v, want %v", got, want)
+		}
+	}
+	c.ex.sortKey, c.ex.sortDesc = "size", false
+	c.refresh()
+	wantSizes := []int{9, 11, 20, 33, 80, 100, 150, 512, 700, 2048, 3000, 4096}
+	gotSizes := visibleSizes(c)
+	for i := range wantSizes {
+		if gotSizes[i] != wantSizes[i] {
+			t.Fatalf("size order = %v, want %v", gotSizes, wantSizes)
+		}
+	}
+	// The final Table rows must be in the very same order as c.visible.
+	rows := c.table.Rows()
+	if len(rows) != len(c.visible) {
+		t.Fatalf("table has %d rows for %d visible sessions", len(rows), len(c.visible))
+	}
+	for ri, idx := range c.visible {
+		if rows[ri][0] != fmt.Sprintf("%d", c.records[idx].ID) {
+			t.Errorf("row %d shows %q but visible[%d] is #%d", ri, rows[ri][0], ri, c.records[idx].ID)
+		}
+	}
+	c.ex.sortDesc = true
+	c.refresh()
+	for i, n := range visibleSizes(c) {
+		if n != wantSizes[len(wantSizes)-1-i] {
+			t.Fatalf("descending size order = %v", visibleSizes(c))
+		}
+	}
+}
+
+func TestStatusSortKeepsNumericCodesBeforeLabels(t *testing.T) {
+	c := sortFixture(t)
+	c.ex.sortKey, c.ex.sortDesc = "status", false
+	c.refresh()
+	seenLabel := false
+	for _, idx := range c.visible {
+		label := c.records[idx].CodeLabel()
+		if label == "TUNNEL" {
+			seenLabel = true
+			continue
+		}
+		if seenLabel {
+			t.Fatalf("a numeric status followed a textual label: %v", sortVisibleIDs(c))
+		}
+	}
+	c.ex.sortDesc = true
+	c.refresh()
+	if got := c.records[c.visible[0]].CodeLabel(); got != "TUNNEL" {
+		t.Fatalf("descending status starts with %q", got)
+	}
+}
+
+// A real header click goes through Table.sortRows (lexicographic) and then
+// OnSortChange → refresh → SetRows. The last step must win.
+func TestHeaderClickProducesNumericOrder(t *testing.T) {
+	c := sortFixture(t)
+	// Size column starts at 768-96=672; click its header centre.
+	core.NewDispatcher(c.tree).Dispatch(c.table.ElementID(), &event.Event{
+		Type: event.MouseClick, GlobalX: 720, GlobalY: 84 + 16,
+	})
+	if c.ex.sortKey != "size" {
+		t.Fatalf("header click sorted %q instead of the size column", c.ex.sortKey)
+	}
+	got := visibleSizes(c)
+	for i := 1; i < len(got); i++ {
+		if got[i] < got[i-1] {
+			t.Fatalf("size header produced a non-numeric order: %v", got)
+		}
+	}
+	rows := c.table.Rows()
+	for ri, idx := range c.visible {
+		if rows[ri][5] != c.records[idx].ShortSizeLabel() {
+			t.Errorf("row %d size cell is out of sync with c.visible", ri)
+		}
+	}
+}
