@@ -223,6 +223,8 @@ func TestReviewToastDoesNotCoverInspectorControls(t *testing.T) {
 	}{
 		{"Request", c.reqTab}, {"Response", c.respTab},
 		{"view tabs", c.ex.viewTabs}, {"发送", c.rpSend}, {"重置", c.rpReset},
+		{"次数", c.rpCount}, {"间隔", c.rpInterval},
+		{"并发", c.rpConcurrency}, {"批量发送", c.rpBatch},
 		{"info header", c.metaText}, {"metrics header", c.metricsText},
 		{"URL field", c.rpURL}, {"body field", c.rpBody},
 	}

@@ -100,6 +100,13 @@ type Controller struct {
 	rpLoad        *widget.Button
 	rpSend        *widget.Button
 	rpReset       *widget.Button
+	// Advanced Repeat: repeat the same specified request N times with a
+	// configurable interval and in-flight cap, mirroring Proxyman's
+	// "Repeat Advanced". These live on their own row of the replay form.
+	rpCount       *widget.Input
+	rpInterval    *widget.Input
+	rpConcurrency *widget.Input
+	rpBatch       *widget.Button
 	rpInfo        *widget.Text
 	rpFromID      int
 
@@ -302,6 +309,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.rpLabels = []*widget.Text{
 		newLabel("会话"), newLabel("方法"), newLabel("URL"),
 		newLabel("请求头 · 每行 Key: Value"), newLabel("请求体"),
+		newLabel("次数"), newLabel("间隔"), newLabel("并发"),
 	}
 	c.rpID = widget.NewInput(tree, cfg)
 	c.rpID.SetPlaceholder("会话 #ID")
@@ -316,6 +324,17 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.rpLoad = widget.NewButton(tree, "载入", cfg)
 	c.rpSend = widget.NewButton(tree, "发送", cfg)
 	c.rpReset = widget.NewButton(tree, "重置", cfg)
+	// Placeholders are hints for the default/unit, not labels: the row has
+	// dedicated labels. At 2x DPI the shaper measures glyph advances in
+	// physical pixels, so a two-glyph CJK placeholder gets clipped into an
+	// ellipsis inside a 52pt field.
+	c.rpCount = widget.NewInput(tree, cfg)
+	c.rpCount.SetPlaceholder("1")
+	c.rpInterval = widget.NewInput(tree, cfg)
+	c.rpInterval.SetPlaceholder("ms")
+	c.rpConcurrency = widget.NewInput(tree, cfg)
+	c.rpConcurrency.SetPlaceholder("1")
+	c.rpBatch = widget.NewButton(tree, "批量发送", cfg)
 	c.rpInfo = newLabel("输入 #ID 载入指定请求，或点击左侧列表")
 	for _, lab := range c.rpLabels {
 		c.replayWidgets = append(c.replayWidgets, lab)
@@ -323,6 +342,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.replayWidgets = append(c.replayWidgets,
 		c.rpID, c.rpMethod, c.rpURL, c.rpHeaders, c.rpBody,
 		c.rpLoad, c.rpSend, c.rpReset, c.rpInfo,
+		c.rpCount, c.rpInterval, c.rpConcurrency, c.rpBatch,
 	)
 
 	// Table hands "column width - 2*SpaceMD" to the shaper as MaxWidth, but
@@ -450,6 +470,7 @@ func (c *Controller) wire() {
 	c.rpID.OnEnter(func(string) { c.LoadReplayFromInput() })
 	c.rpSend.OnClick(func() { c.RunReplayCustom() })
 	c.rpReset.OnClick(func() { c.ResetReplayEditor() })
+	c.rpBatch.OnClick(func() { c.RunReplayBatch() })
 
 	c.filterAll.OnClick(func() { c.setQuick("") })
 	c.filterErr.OnClick(func() { c.setQuick("error") })
@@ -671,6 +692,66 @@ func (c *Controller) RunReplayCustom() {
 			return
 		}
 		c.postMessage(fmt.Sprintf("回放完成，已生成新会话 #%d", id))
+	}()
+}
+
+// ReplayBatchOptionsFromEditor parses the Advanced Repeat row. Empty fields
+// mean "one sequential attempt", so the batch button is a safe superset of
+// the single-send button. The kernel's Normalise owns the caps: a bad value
+// is rejected on the GUI thread before any goroutine or network I/O starts.
+func (c *Controller) ReplayBatchOptionsFromEditor() (capture.ReplayBatchOptions, error) {
+	opt := capture.ReplayBatchOptions{}
+	parse := func(value, label string, into *int) error {
+		v := strings.TrimSpace(value)
+		if v == "" {
+			return nil
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return fmt.Errorf("%s必须是非负整数", label)
+		}
+		*into = n
+		return nil
+	}
+	if err := parse(c.rpCount.Value(), "次数", &opt.Count); err != nil {
+		return opt, err
+	}
+	var intervalMS int
+	if err := parse(c.rpInterval.Value(), "间隔", &intervalMS); err != nil {
+		return opt, err
+	}
+	opt.Interval = time.Duration(intervalMS) * time.Millisecond
+	if err := parse(c.rpConcurrency.Value(), "并发", &opt.Concurrency); err != nil {
+		return opt, err
+	}
+	if err := opt.Normalise(); err != nil {
+		return opt, err
+	}
+	return opt, nil
+}
+
+// RunReplayBatch sends the specified request repeatedly, recording every
+// attempt as its own replay session. Errors still leave the ERR sessions the
+// kernel created, so the user can inspect exactly which attempt failed.
+func (c *Controller) RunReplayBatch() {
+	spec, err := c.ReplaySpecFromEditor()
+	if err != nil {
+		c.postMessage("回放参数有误：" + err.Error())
+		return
+	}
+	opt, err := c.ReplayBatchOptionsFromEditor()
+	if err != nil {
+		c.postMessage("批量参数有误：" + err.Error())
+		return
+	}
+	c.postMessage(fmt.Sprintf("正在批量发送 %d 次 …", opt.Count))
+	go func() {
+		ids, err := c.proxy.ReplayBatch(spec, opt)
+		if err != nil {
+			c.postMessage(fmt.Sprintf("批量回放 %d 条，部分失败", len(ids)))
+			return
+		}
+		c.postMessage(fmt.Sprintf("批量回放 %d 条已完成", len(ids)))
 	}()
 }
 
@@ -1135,6 +1216,18 @@ func (c *Controller) placeReplay(dx, y, dw, h float32) {
 	c.set(c.rpID, dx+48, y, 84, fieldH)
 	c.set(c.rpLoad, dx+140, y, 64, fieldH)
 	c.set(c.rpInfo, dx+214, y+6, dw-214, labelH)
+
+	// Advanced Repeat row: the three compact inputs plus the batch button
+	// fit inside a 484pt inspector at 1280x800, leaving the hint text and
+	// the header/body editors untouched.
+	y += rowGap
+	c.set(L[5], dx, y+6, 34, labelH)
+	c.set(c.rpCount, dx+38, y, 56, fieldH)
+	c.set(L[6], dx+102, y+6, 34, labelH)
+	c.set(c.rpInterval, dx+140, y, 56, fieldH)
+	c.set(L[7], dx+204, y+6, 34, labelH)
+	c.set(c.rpConcurrency, dx+242, y, 56, fieldH)
+	c.set(c.rpBatch, dx+308, y, 100, fieldH)
 
 	y += rowGap
 	c.set(L[1], dx, y+6, 40, labelH)
