@@ -108,6 +108,7 @@ type Controller struct {
 	rpInterval    *widget.Input
 	rpConcurrency *widget.Input
 	rpBatch       *widget.Button
+	rpNew         *widget.Button // Compose: clear the form for a brand-new request
 	rpInfo        *widget.Text
 	rpFromID      int
 
@@ -337,6 +338,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.rpConcurrency = widget.NewInput(tree, cfg)
 	c.rpConcurrency.SetPlaceholder("1")
 	c.rpBatch = widget.NewButton(tree, "批量发送", cfg)
+	c.rpNew = widget.NewButton(tree, "新建", cfg)
 	c.rpInfo = newLabel("输入 #ID 载入指定请求，或点击左侧列表")
 	for _, lab := range c.rpLabels {
 		c.replayWidgets = append(c.replayWidgets, lab)
@@ -344,7 +346,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.replayWidgets = append(c.replayWidgets,
 		c.rpID, c.rpMethod, c.rpURL, c.rpHeaders, c.rpBody,
 		c.rpLoad, c.rpSend, c.rpReset, c.rpInfo,
-		c.rpCount, c.rpInterval, c.rpConcurrency, c.rpBatch,
+		c.rpCount, c.rpInterval, c.rpConcurrency, c.rpBatch, c.rpNew,
 	)
 
 	// Table hands "column width - 2*SpaceMD" to the shaper as MaxWidth, but
@@ -474,6 +476,7 @@ func (c *Controller) wire() {
 	c.rpSend.OnClick(func() { c.RunReplayCustom() })
 	c.rpReset.OnClick(func() { c.ResetReplayEditor() })
 	c.rpBatch.OnClick(func() { c.RunReplayBatch() })
+	c.rpNew.OnClick(func() { c.NewRequest() })
 
 	c.filterAll.OnClick(func() { c.setQuick("") })
 	c.filterErr.OnClick(func() { c.setQuick("error") })
@@ -676,6 +679,16 @@ func (c *Controller) ResetReplayEditor() {
 	}
 	c.fillReplayEditor(capture.ReplaySpec{Method: "GET"})
 	c.postMessage("已清空回放编辑器")
+}
+
+// NewRequest is the Proxyman "Compose" entry: build a request from scratch
+// instead of loading a captured session. ReplayCustom accepts a spec with no
+// FromID, so the resulting session is recorded without a stale ReplayOf.
+func (c *Controller) NewRequest() {
+	c.fillReplayEditor(capture.ReplaySpec{Method: "GET"})
+	c.rpInfo.SetText("新建请求 · 填写 URL 后发送")
+	c.postMessage("已新建空白请求")
+	c.tree.MarkDirty(c.tree.Root())
 }
 
 // ReplaySpecFromEditor parses the form. Errors are surfaced as status-bar
@@ -1264,6 +1277,7 @@ func (c *Controller) placeReplay(dx, y, dw, h float32) {
 	c.set(L[7], dx+204, y+6, 34, labelH)
 	c.set(c.rpConcurrency, dx+242, y, 56, fieldH)
 	c.set(c.rpBatch, dx+308, y, 100, fieldH)
+	c.set(c.rpNew, dx+412, y, 64, fieldH)
 
 	y += rowGap
 	c.set(L[1], dx, y+6, 40, labelH)

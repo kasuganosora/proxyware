@@ -59,6 +59,23 @@ func TestFilterProvenanceKeys(t *testing.T) {
 	}
 }
 
+// A request composed from scratch travels through ReplayCustom like a
+// replay, but has no source ID; flag:compose isolates exactly those sessions.
+func TestComposeFlagIsolatesNewRequests(t *testing.T) {
+	composed := Record{ID: 1, Source: "replay", ReplayOf: 0}
+	replayed := Record{ID: 2, Source: "replay", ReplayOf: 1}
+	captured := Record{ID: 3, Source: "proxy"}
+	for _, q := range []string{"flag:compose", "is:compose"} {
+		f := ParseFilter(q)
+		if !f.Match(&composed) || f.Match(&replayed) || f.Match(&captured) {
+			t.Errorf("%q did not isolate the composed session", q)
+		}
+	}
+	if !ParseFilter("flag:replay").Match(&composed) {
+		t.Error("a composed request should still be a replay")
+	}
+}
+
 func TestProvenanceKeysAreStructured(t *testing.T) {
 	for _, q := range []string{"client:127", "rule:x", "bp:y", "tool:cookie"} {
 		if !ParseFilter(q).IsStructured() {

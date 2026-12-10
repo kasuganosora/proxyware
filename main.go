@@ -38,6 +38,10 @@ func main() {
 	replayCount := flag.Int("replay-count", 1, "配合 -replay：Advanced Repeat 发送次数（上限 100）")
 	replayInterval := flag.Int("replay-interval", 0, "配合 -replay：每次发送间隔，单位毫秒")
 	replayConcurrency := flag.Int("replay-concurrency", 1, "配合 -replay：同时在途的发送数（上限 16）")
+	composeURL := flag.String("compose-url", "", "配合 -check：不依赖抓包会话，直接构造并发送一个请求")
+	composeMethod := flag.String("compose-method", "GET", "配合 -compose-url：请求方法")
+	composeBody := flag.String("compose-body", "", "配合 -compose-url：请求体")
+	composeHeaders := flag.String("compose-headers", "", "配合 -compose-url：请求头，每行 Key: Value")
 	importConfig := flag.String("import-config", "", "启动时加载配置集（规则/断点/解密范围/节流/工具）")
 	exportConfig := flag.String("export-config", "", "把当前配置集导出为 JSON 文件")
 	noCaching := flag.Bool("no-caching", false, "网络工具：移除条件请求与缓存头，强制不缓存")
@@ -54,7 +58,7 @@ func main() {
 	importHAR := flag.String("import-har", "", "启动时导入 HAR 1.2 文件")
 	reportCSV := flag.String("report-csv", "", "配合 -check：导出 CSV 会话表")
 	reportMD := flag.String("report-md", "", "配合 -check：导出 Markdown 抓包报告")
-	checkFilter := flag.String("filter", "", "配合 -check：按结构化查询筛选会话（如 status:4 host:api type:json protocol:h2 tag:重点 flag:mitm client:127 rule:map bp:request tool:cookie）")
+	checkFilter := flag.String("filter", "", "配合 -check：按结构化查询筛选会话（如 status:4 host:api type:json protocol:h2 tag:重点 flag:mitm/compose client:127 rule:map bp:request tool:cookie）")
 	checkDiff := flag.String("diff", "", "配合 -check：打印两个会话 #ID 的结构化差异（如 1,2）")
 	checkDelete := flag.String("delete-matching", "", "配合 -check：按结构化查询删除会话")
 	checkFlush := flag.Bool("flush-autosave", false, "配合 -check：立即写出自动保存快照")
@@ -217,7 +221,9 @@ func main() {
 			ID: *replayID, Method: *replayMethod, URL: *replayURL, Body: *replayBody,
 			ReplayCount: *replayCount, ReplayInterval: *replayInterval,
 			ReplayConcurrency: *replayConcurrency,
-			ReportCSV:         *reportCSV, ReportMD: *reportMD,
+			ComposeURL:        *composeURL, ComposeMethod: *composeMethod,
+			ComposeBody: *composeBody, ComposeHeaders: *composeHeaders,
+			ReportCSV: *reportCSV, ReportMD: *reportMD,
 			Filter: *checkFilter, Diff: *checkDiff,
 			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
 			Timing:  *checkTiming,
@@ -496,8 +502,13 @@ type replayOptions struct {
 	ReplayCount       int
 	ReplayInterval    int // milliseconds
 	ReplayConcurrency int
-	ReportCSV         string
-	ReportMD          string
+	// Compose: the headless counterpart of the GUI's 新建 button.
+	ComposeURL     string
+	ComposeMethod  string
+	ComposeBody    string
+	ComposeHeaders string
+	ReportCSV      string
+	ReportMD       string
 	// Headless session queries: the same kernel APIs the GUI uses, exposed to
 	// scripts and CI without a windowing backend.
 	Filter         string
@@ -563,6 +574,12 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 	if opts.ID > 0 {
 		if err := replayFromCLI(store, proxy, opts); err != nil {
 			fmt.Fprintf(os.Stderr, "回放 #%d 失败：%v\n", opts.ID, err)
+			return 1
+		}
+	}
+	if opts.ComposeURL != "" {
+		if err := composeFromCLI(proxy, opts); err != nil {
+			fmt.Fprintf(os.Stderr, "构造请求失败：%v\n", err)
 			return 1
 		}
 	}
@@ -701,6 +718,41 @@ func printSessionDiff(store *capture.Store, spec string) int {
 // live server we stand up a small echo origin for the replay and keep the
 // captured path. Everything else (method, headers, body, provenance) comes
 // from the specified session or the CLI overrides.
+// composeFromCLI sends a request that never existed in the capture log. It
+// shares ReplayCustom with the GUI's 新建 button, so validation, the body
+// preview cap and session provenance all behave identically in both modes.
+func composeFromCLI(proxy *capture.Proxy, opts replayOptions) error {
+	method := strings.TrimSpace(opts.ComposeMethod)
+	if method == "" {
+		method = "GET"
+	}
+	spec := capture.ReplaySpec{
+		Method: method, URL: strings.TrimSpace(opts.ComposeURL),
+		Body: []byte(opts.ComposeBody),
+	}
+	for i, raw := range strings.Split(opts.ComposeHeaders, "\n") {
+		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		idx := strings.IndexByte(line, ':')
+		if idx <= 0 {
+			return fmt.Errorf("请求头第 %d 行不是 Key: Value 格式", i+1)
+		}
+		spec.Headers = append(spec.Headers, capture.Header{
+			Key:   strings.TrimSpace(line[:idx]),
+			Value: strings.TrimSpace(line[idx+1:]),
+		})
+	}
+	id, err := proxy.ReplayCustom(spec)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("已构造请求并生成会话 #%d（%s %s）\n", id,
+		strings.ToUpper(method), spec.URL)
+	return nil
+}
+
 func replayFromCLI(store *capture.Store, proxy *capture.Proxy, opts replayOptions) error {
 	rec, ok := store.Get(opts.ID)
 	if !ok {

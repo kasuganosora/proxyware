@@ -71,7 +71,7 @@ func TestCLIFilterUsesMetadataKeys(t *testing.T) {
 			Tools: []string{capture.ToolBlockCookies}},
 	}
 	for _, q := range []string{"type:json", "tag:重点", "note:排查", "protocol:h2",
-		"flag:mitm", "flag:replay", "flag:error", "proto:http",
+		"flag:mitm", "flag:replay", "flag:compose", "flag:error", "proto:http",
 		"client:127.0.0.1", "rule:map-api", "bp:response", "tool:cookie",
 		"client:127.0.0.1 rule:map-api tool:cookie"} {
 		if code := printFilteredSessions(records, q); code != 0 {
