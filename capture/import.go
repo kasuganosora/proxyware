@@ -99,6 +99,7 @@ func parseImportJSON(path string) ([]*Record, error) {
 			Tools:       append([]string(nil), e.Tools...),
 			Note:        e.Note,
 			Tags:        append([]string(nil), e.Tags...),
+			Pinned:      e.Pinned,
 			Frames:      append([]Frame(nil), e.Frames...),
 			BodyPath:    e.BodyPath,
 			Timing:      e.Timing,

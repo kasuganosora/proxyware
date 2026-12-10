@@ -42,6 +42,8 @@ func main() {
 	composeMethod := flag.String("compose-method", "GET", "配合 -compose-url：请求方法")
 	composeBody := flag.String("compose-body", "", "配合 -compose-url：请求体")
 	composeHeaders := flag.String("compose-headers", "", "配合 -compose-url：请求头，每行 Key: Value")
+	pinID := flag.Int("pin", 0, "配合 -check：置顶指定 #ID，清空 / 裁剪时保留")
+	unpinID := flag.Int("unpin", 0, "配合 -check：取消指定 #ID 的置顶")
 	importConfig := flag.String("import-config", "", "启动时加载配置集（规则/断点/解密范围/节流/工具）")
 	exportConfig := flag.String("export-config", "", "把当前配置集导出为 JSON 文件")
 	noCaching := flag.Bool("no-caching", false, "网络工具：移除条件请求与缓存头，强制不缓存")
@@ -223,6 +225,7 @@ func main() {
 			ReplayConcurrency: *replayConcurrency,
 			ComposeURL:        *composeURL, ComposeMethod: *composeMethod,
 			ComposeBody: *composeBody, ComposeHeaders: *composeHeaders,
+			Pin: *pinID, Unpin: *unpinID,
 			ReportCSV: *reportCSV, ReportMD: *reportMD,
 			Filter: *checkFilter, Diff: *checkDiff,
 			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
@@ -507,6 +510,8 @@ type replayOptions struct {
 	ComposeMethod  string
 	ComposeBody    string
 	ComposeHeaders string
+	Pin            int
+	Unpin          int
 	ReportCSV      string
 	ReportMD       string
 	// Headless session queries: the same kernel APIs the GUI uses, exposed to
@@ -524,6 +529,25 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 	if err := proxy.SelfTest(); err != nil {
 		fmt.Fprintf(os.Stderr, "自测失败：%v\n", err)
 		return 1
+	}
+	// Mutations come before the snapshot so -filter / -report see the same
+	// state the operator asked for in this invocation.
+	for _, change := range []struct {
+		id int
+		on bool
+	}{{opts.Pin, true}, {opts.Unpin, false}} {
+		if change.id <= 0 {
+			continue
+		}
+		if !store.SetPinned(change.id, change.on) {
+			fmt.Fprintf(os.Stderr, "找不到会话 #%d\n", change.id)
+			return 1
+		}
+		verb := "已置顶"
+		if !change.on {
+			verb = "已取消置顶"
+		}
+		fmt.Printf("%s #%d\n", verb, change.id)
 	}
 	records := store.Snapshot()
 	fmt.Printf("代理 %s 抓取到 %d 条会话：\n", proxy.ListenAddr(), len(records))

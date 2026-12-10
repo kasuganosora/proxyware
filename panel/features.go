@@ -49,6 +49,9 @@ type extras struct {
 	throttleBtn *widget.Button
 	// One-click access to the new structured tag filter.
 	tagFilterBtn *widget.Button
+	// Session pins: toggle the selected row and filter down to pins.
+	pinBtn          *widget.Button
+	pinnedFilterBtn *widget.Button
 	// One-click network tools share the JSON kernel editor.
 	toolsBtn *widget.Button
 	// Configuration presets: one JSON editor for the whole ProxyConfig, plus
@@ -217,6 +220,10 @@ func (c *Controller) initExtras(parent appendable) {
 	e.throttleBtn.OnClick(c.CycleThrottle)
 	e.tagFilterBtn = widget.NewButton(tree, "仅看重点", cfg)
 	e.tagFilterBtn.OnClick(func() { c.setQuery("tag:重点") })
+	e.pinBtn = widget.NewButton(tree, "置顶", cfg)
+	e.pinBtn.OnClick(c.ToggleSelectedPin)
+	e.pinnedFilterBtn = widget.NewButton(tree, "仅看置顶", cfg)
+	e.pinnedFilterBtn.OnClick(func() { c.setQuery("is:pinned") })
 	e.toolsBtn = widget.NewButton(tree, "网络工具", cfg)
 	e.toolsBtn.OnClick(func() { c.openKernelEditor("tools") })
 	e.configBtn = widget.NewButton(tree, "配置集", cfg)
@@ -399,7 +406,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
-		e.configBtn, e.configExportBtn, e.configImportBtn,
+		e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
@@ -961,7 +968,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
-		e.configBtn, e.configExportBtn, e.configImportBtn,
+		e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.waterfall, e.waterfallInfo,
 		e.findInput, e.findNext, e.findPrev, e.findClear, e.findInfo,
@@ -991,10 +998,12 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 	case "diff":
 		c.set(e.diff, dx, detailY, dw, detailH)
 	case "stats":
-		c.set(e.plot, dx, detailY, dw, detailH*0.55)
-		c.set(e.statsText, dx, detailY+detailH*0.55+8, dw, 24)
+		// 0.45 leaves room for a fifth action row (pins) below the config
+		// buttons without pushing anything past the inspector bottom.
+		c.set(e.plot, dx, detailY, dw, detailH*0.45)
+		c.set(e.statsText, dx, detailY+detailH*0.45+8, dw, 24)
 		// Four 112pt buttons plus 8pt gaps fit the ~484pt detail column.
-		reportY := detailY + detailH*0.55 + 8 + 32
+		reportY := detailY + detailH*0.45 + 8 + 32
 		c.set(e.reportCSVBtn, dx, reportY, 112, 30)
 		c.set(e.reportMDBtn, dx+120, reportY, 112, 30)
 		c.set(e.importHARBtn, dx+240, reportY, 112, 30)
@@ -1015,11 +1024,13 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.configBtn, dx+120, row2+132, 112, 30)
 		c.set(e.configExportBtn, dx+240, row2+132, 112, 30)
 		c.set(e.configImportBtn, dx+360, row2+132, 112, 30)
+		c.set(e.pinBtn, dx, row2+170, 112, 30)
+		c.set(e.pinnedFilterBtn, dx+120, row2+170, 112, 30)
 		if c.kernelEditorMode != "" {
 			// The compact JSON editor replaces the lower action rows so the
 			// same rectangle can host both kernel edit surfaces.
 			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
-				e.configBtn, e.configExportBtn, e.configImportBtn,
+				e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
 				e.kernelStateText, e.kernelStateText2)
 			editorY := row2 + 38
 			c.set(e.kernelEditorInfo, dx, editorY, dw, 22)
@@ -1111,6 +1122,11 @@ func (c *Controller) refreshExtras() {
 			"2xx %d · 3xx %d · 4xx %d · 5xx %d · 隧道 %d",
 			st.ByStatus["2xx"], st.ByStatus["3xx"], st.ByStatus["4xx"],
 			st.ByStatus["5xx"], st.ByStatus["TUNNEL"]))
+		if c.selected >= 0 && c.selected < len(c.records) && c.records[c.selected].Pinned {
+			e.pinBtn.SetContent("取消置顶")
+		} else {
+			e.pinBtn.SetContent("置顶")
+		}
 		c.updateKernelState()
 	case "code":
 		c.refreshCodeView()

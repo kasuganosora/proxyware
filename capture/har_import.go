@@ -91,6 +91,7 @@ func ParseHAR(path string) ([]*Record, error) {
 			ReqSize:     e.Request.BodySize,
 			RespSize:    e.Response.BodySize,
 			Source:      "har-import",
+			Pinned:      e.Pinned,
 			Timing:      timingFromHAR(e.Timings),
 		}
 		if rec.ReqSize < len(reqRaw) {

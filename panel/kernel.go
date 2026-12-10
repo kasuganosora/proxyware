@@ -101,8 +101,12 @@ func kernelDiagnostics(r *capture.Record, request bool) string {
 			fmt.Fprintf(&b, "回放来源：%s\n", r.ReplayLabel())
 		}
 	}
-	if r.Note != "" || len(r.Tags) > 0 {
-		fmt.Fprintf(&b, "备注：%s · 标签：%s\n", r.Note, strings.Join(r.Tags, ", "))
+	if r.Note != "" || len(r.Tags) > 0 || r.Pinned {
+		pin := ""
+		if r.Pinned {
+			pin = " · 已置顶（清空保留）"
+		}
+		fmt.Fprintf(&b, "备注：%s · 标签：%s%s\n", r.Note, strings.Join(r.Tags, ", "), pin)
 	}
 	if r.BodyPath != "" {
 		fmt.Fprintf(&b, "完整响应体已落盘：%s\n", r.BodyPath)

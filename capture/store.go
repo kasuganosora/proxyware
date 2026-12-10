@@ -122,11 +122,7 @@ func (s *Store) SetMaxSessions(n int) {
 		n = 0
 	}
 	s.maxSessions = n
-	if n > 0 && len(s.records) > n {
-		cut := len(s.records) - n
-		s.discardRecordsLocked(s.records[:cut])
-		s.records = append([]*Record(nil), s.records[cut:]...)
-	}
+	s.trimLocked()
 	s.signal()
 	s.mu.Unlock()
 }
@@ -224,12 +220,29 @@ func (s *Store) discardRecordsLocked(removed []*Record) {
 	}
 }
 
+// trimLocked evicts the oldest sessions until the cap is met, skipping
+// pinned ones. If more sessions are pinned than the cap allows, the cap
+// yields: protection must never silently discard the operator's pins.
 func (s *Store) trimLocked() {
-	if s.maxSessions > 0 && len(s.records) > s.maxSessions {
-		cut := len(s.records) - s.maxSessions
-		s.discardRecordsLocked(s.records[:cut])
-		s.records = append([]*Record(nil), s.records[cut:]...)
+	if s.maxSessions <= 0 || len(s.records) <= s.maxSessions {
+		return
 	}
+	cut := len(s.records) - s.maxSessions
+	out := make([]*Record, 0, len(s.records))
+	var discarded []*Record
+	for _, r := range s.records {
+		if cut > 0 && !r.Pinned {
+			discarded = append(discarded, r)
+			cut--
+			continue
+		}
+		out = append(out, r)
+	}
+	if len(discarded) == 0 {
+		return
+	}
+	s.discardRecordsLocked(discarded)
+	s.records = out
 }
 
 // detachRecord owns every slice it stores, so a proxy goroutine and the GUI
@@ -291,12 +304,28 @@ func (s *Store) Get(id int) (Record, bool) {
 }
 
 // Clear drops every session.
-func (s *Store) Clear() {
+// Clear removes every unpinned session. Pinned rows stay so the operator can
+// keep a reference exchange while capturing fresh traffic; use Delete for an
+// explicit removal of a pinned row.
+func (s *Store) Clear() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.discardRecordsLocked(s.records)
-	s.records = nil
+	out := make([]*Record, 0, len(s.records))
+	var discarded []*Record
+	for _, r := range s.records {
+		if r.Pinned {
+			out = append(out, r)
+		} else {
+			discarded = append(discarded, r)
+		}
+	}
+	if len(discarded) == 0 {
+		return 0
+	}
+	s.discardRecordsLocked(discarded)
+	s.records = out
 	s.signal()
+	return len(discarded)
 }
 
 // Len returns the number of stored sessions.

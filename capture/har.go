@@ -183,6 +183,9 @@ type harEntry struct {
 	Response        harMessage `json:"response"`
 	Timings         harTimings `json:"timings"`
 	Cache           struct{}   `json:"cache"`
+	// HAR 1.2 allows vendor fields prefixed with "_"; this one preserves
+	// the pin across Proxyware's own HAR export/import round-trip.
+	Pinned bool `json:"_pinned,omitempty"`
 }
 
 type harLog struct {
@@ -284,6 +287,7 @@ func (s *Store) ExportHAR(path string) (int, error) {
 				RedirectURL: headerValue(r.RespHeaders, "Location"),
 			},
 			Timings: harTimingFor(r, ms),
+			Pinned:  r.Pinned,
 		}
 		if reqPlain != "" {
 			e.Request.PostData = &harPostData{

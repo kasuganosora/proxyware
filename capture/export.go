@@ -49,6 +49,7 @@ type exportedSession struct {
 	Tools         []string `json:"tools,omitempty"`
 	Note          string   `json:"note,omitempty"`
 	Tags          []string `json:"tags,omitempty"`
+	Pinned        bool     `json:"pinned,omitempty"`
 	Frames        []Frame  `json:"frames,omitempty"`
 	BodyPath      string   `json:"body_path,omitempty"`
 	Timing        *Timing  `json:"timing,omitempty"`
@@ -93,6 +94,7 @@ func toExported(r *Record) exportedSession {
 		Tools:         append([]string(nil), r.Tools...),
 		Note:          r.Note,
 		Tags:          append([]string(nil), r.Tags...),
+		Pinned:        r.Pinned,
 		Frames:        append([]Frame(nil), r.Frames...),
 		BodyPath:      r.BodyPath,
 		Timing:        r.Timing,

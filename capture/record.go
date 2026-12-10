@@ -78,6 +78,10 @@ type Record struct {
 	// Note / Tags are user annotations persisted with the session.
 	Note string
 	Tags []string
+	// Pinned protects a session from 清空 and from the max-sessions eviction,
+	// the way Proxyman's pinned rows stay visible while new traffic flows in.
+	// An explicit Delete still removes it.
+	Pinned bool
 	// Frames holds WebSocket frames observed on an upgraded connection.
 	Frames []Frame
 	// BodyPath points at a spooled full body when the in-memory preview was
@@ -244,8 +248,15 @@ func (r *Record) FilterText() string {
 		r.Method, r.Host, r.Path, r.URL, r.Status, r.Reason, r.Scheme, r.Source,
 		r.ReplayLabel(), r.ProtocolLabel(), r.ContentTypeLabel(),
 		r.Note, strings.Join(r.Tags, " "), strings.Join(r.RuleHits, " "),
-		strings.Join(r.Tools, " "), r.Breakpoint, r.ClientAddr,
+		strings.Join(r.Tools, " "), r.Breakpoint, r.ClientAddr, pinnedLabel(r.Pinned),
 	}, " "))
+}
+
+func pinnedLabel(pinned bool) string {
+	if pinned {
+		return "置顶 pinned"
+	}
+	return ""
 }
 
 // ReplayLabel marks a replayed session with the request it came from, so the

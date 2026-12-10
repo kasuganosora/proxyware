@@ -381,7 +381,7 @@ func normaliseToolFilter(v string) string {
 // turning the whole query into a no-match structured filter.
 func knownFilterFlag(v string) bool {
 	switch v {
-	case "mitm", "tunnel", "replay", "compose", "websocket", "ws", "h2", "error", "err":
+	case "mitm", "tunnel", "replay", "compose", "pinned", "star", "websocket", "ws", "h2", "error", "err":
 		return true
 	}
 	return false
@@ -400,6 +400,8 @@ func filterFlagMatches(r *Record, flag string) bool {
 		// A request built from scratch has no source session; replay:true
 		// still matches it because both travel through ReplayCustom.
 		return strings.EqualFold(r.Source, "replay") && r.ReplayOf == 0
+	case "pinned", "star":
+		return r.Pinned
 	case "websocket", "ws":
 		return strings.Contains(proto, "websocket")
 	case "h2":

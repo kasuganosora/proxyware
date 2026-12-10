@@ -455,13 +455,17 @@ func (c *Controller) wire() {
 	})
 
 	c.clearBtn.OnClick(func() {
-		c.store.Clear()
+		removed := c.store.Clear()
 		c.selected = -1
 		c.scrollY = 0
 		c.edited = make(map[string][]byte)
 		c.loadedKey = ""
 		c.table.SetScrollY(0)
-		c.postMessage("已清空会话")
+		if kept := c.store.PinnedCount(); kept > 0 {
+			c.postMessage(fmt.Sprintf("已清空 %d 条会话 · 保留 %d 条置顶", removed, kept))
+		} else {
+			c.postMessage("已清空会话")
+		}
 		c.refresh()
 	})
 
@@ -597,6 +601,28 @@ func (c *Controller) selectedID() int {
 		return c.records[c.selected].ID
 	}
 	return 0
+}
+
+// ToggleSelectedPin protects the selected session from 清空 and eviction.
+// The button label is refreshed with the rest of the stats view so its state
+// never depends on a stale caption.
+func (c *Controller) ToggleSelectedPin() {
+	id := c.selectedID()
+	if id == 0 {
+		c.postMessage("请先选中一条会话再置顶")
+		return
+	}
+	rec := c.records[c.selected]
+	if !c.store.SetPinned(id, !rec.Pinned) {
+		c.postMessage("会话已不存在")
+		return
+	}
+	if rec.Pinned {
+		c.postMessage(fmt.Sprintf("已取消置顶 #%d", id))
+	} else {
+		c.postMessage(fmt.Sprintf("已置顶 #%d · 清空时保留", id))
+	}
+	c.refresh()
 }
 
 // LoadReplayFromInput resolves the #ID typed by the user. An empty field falls

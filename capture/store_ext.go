@@ -53,6 +53,37 @@ func (s *Store) Annotate(id int, note string, tags []string) bool {
 	return false
 }
 
+// SetPinned toggles the protection flag on one session. Pinned sessions
+// survive 清空 and max-sessions eviction, but an explicit Delete still wins.
+func (s *Store) SetPinned(id int, on bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.records {
+		if r.ID == id {
+			if r.Pinned == on {
+				return true
+			}
+			r.Pinned = on
+			s.signal()
+			return true
+		}
+	}
+	return false
+}
+
+// PinnedCount is what the GUI shows when 清空 keeps protected rows behind.
+func (s *Store) PinnedCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n := 0
+	for _, r := range s.records {
+		if r.Pinned {
+			n++
+		}
+	}
+	return n
+}
+
 // AddTag appends a tag without disturbing existing ones.
 func (s *Store) AddTag(id int, tag string) bool {
 	s.mu.Lock()
