@@ -49,6 +49,8 @@ func main() {
 	checkDelete := flag.String("delete-matching", "", "配合 -check：按结构化查询删除会话")
 	checkFlush := flag.Bool("flush-autosave", false, "配合 -check：立即写出自动保存快照")
 	checkTiming := flag.Bool("timing", false, "配合 -check：打印每条会话的 DNS/TCP/TLS/TTFB 分阶段耗时")
+	snippetLang := flag.String("snippet", "", "配合 -check：生成请求代码（curl/python/javascript/go/swift）")
+	snippetID := flag.Int("snippet-id", 0, "配合 -check：-snippet 的会话 #ID（0 = 最后一条可生成会话）")
 	caPEM := flag.String("ca-pem", "", "把本地 CA 证书 PEM 写入该文件（需 -mitm）")
 
 	// TLS interception is opt-in: it requires the operator to trust a local
@@ -171,7 +173,8 @@ func main() {
 			ReportCSV: *reportCSV, ReportMD: *reportMD,
 			Filter: *checkFilter, Diff: *checkDiff,
 			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
-			Timing: *checkTiming,
+			Timing:  *checkTiming,
+			Snippet: *snippetLang, SnippetID: *snippetID,
 		}))
 	}
 
@@ -416,6 +419,8 @@ type replayOptions struct {
 	DeleteMatching string
 	FlushAutoSave  bool
 	Timing         bool
+	Snippet        string
+	SnippetID      int
 }
 
 func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) int {
@@ -444,6 +449,14 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 	}
 	if opts.Timing {
 		fmt.Print(timingTable(records))
+	}
+	if opts.Snippet != "" {
+		text, err := requestSnippet(store, records, opts.Snippet, opts.SnippetID)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "错误：%v\n", err)
+			return 1
+		}
+		fmt.Print(text)
 	}
 	if opts.Filter != "" {
 		if code := printFilteredSessions(records, opts.Filter); code != 0 {
@@ -488,6 +501,38 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 			store.AutoSavePath(), store.AutoSaveWrites())
 	}
 	return 0
+}
+
+// requestSnippet is the headless twin of the GUI code view. Both call
+// Record.Snippet, so a language added to the kernel is available everywhere.
+func requestSnippet(store *capture.Store, records []capture.Record, lang string, id int) (string, error) {
+	kind, err := capture.ParseSnippetKind(lang)
+	if err != nil {
+		return "", err
+	}
+	var rec *capture.Record
+	if id > 0 {
+		r, ok := store.Get(id)
+		if !ok {
+			return "", fmt.Errorf("找不到会话 #%d", id)
+		}
+		rec = &r
+	} else {
+		for i := len(records) - 1; i >= 0; i-- {
+			if !records[i].Tunnel && records[i].Status != "..." {
+				rec = &records[i]
+				break
+			}
+		}
+	}
+	if rec == nil {
+		return "", fmt.Errorf("没有可生成代码的会话")
+	}
+	code, err := rec.Snippet(kind)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("# #%d %s\n%s\n", rec.ID, kind.Label(), code), nil
 }
 
 // timingTable renders the real httptrace phases for headless diagnostics.
