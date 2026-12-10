@@ -42,6 +42,12 @@ func (p *Proxy) applyRequestFeatures(ex *exchange, out *http.Request, reqCapture
 // it with the preview would silently truncate what the client receives. Its
 // bytes are still restored byte-for-byte via a MultiReader.
 func (p *Proxy) applyResponseFeatures(ex *exchange, out *http.Request, resp *http.Response) *featureShort {
+	// Response-side rewrite rules run before the breakpoint, so the operator
+	// edits the bytes the client will actually receive. Rule hits from this
+	// phase join the request-phase hits on the same session.
+	if p.Rules != nil {
+		ex.ruleHits = append(ex.ruleHits, p.Rules.ApplyResponse(out, resp)...)
+	}
 	if p.Breakpoints == nil || !p.Breakpoints.hasResponseRule(out) {
 		return nil
 	}

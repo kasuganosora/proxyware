@@ -39,10 +39,16 @@ type Rule struct {
 	Enabled bool      `json:"enabled"`
 	Kind    RuleKind  `json:"kind"`
 	Match   RuleMatch `json:"match"`
-	// Rewrite
+	// Rewrite (request)
 	SetHeaders  map[string]string `json:"set_headers,omitempty"`
 	DelHeaders  []string          `json:"del_headers,omitempty"`
 	PathRewrite string            `json:"path_rewrite,omitempty"`
+	// Rewrite (response). A rewrite rule may act on either or both halves;
+	// only rules carrying these fields fire in the response phase.
+	SetRespHeaders map[string]string `json:"set_resp_headers,omitempty"`
+	DelRespHeaders []string          `json:"del_resp_headers,omitempty"`
+	StatusRewrite  int               `json:"status_rewrite,omitempty"`
+	BodyRewrite    string            `json:"body_rewrite,omitempty"`
 	// Map Remote
 	TargetHost   string `json:"target_host,omitempty"`
 	TargetScheme string `json:"target_scheme,omitempty"`
@@ -86,6 +92,19 @@ func (r Rule) Validate() error {
 	for _, k := range r.DelHeaders {
 		if strings.ContainsAny(k, " \t\r\n:") || k == "" {
 			return fmt.Errorf("请求头名称 %q 不合法", k)
+		}
+	}
+	if r.StatusRewrite != 0 && (r.StatusRewrite < 100 || r.StatusRewrite > 599) {
+		return fmt.Errorf("重写响应状态码 %d 不在 100-599 范围内", r.StatusRewrite)
+	}
+	for k := range r.SetRespHeaders {
+		if strings.ContainsAny(k, " \t\r\n:") || k == "" {
+			return fmt.Errorf("响应头名称 %q 不合法", k)
+		}
+	}
+	for _, k := range r.DelRespHeaders {
+		if strings.ContainsAny(k, " \t\r\n:") || k == "" {
+			return fmt.Errorf("响应头名称 %q 不合法", k)
 		}
 	}
 	return nil
@@ -327,6 +346,11 @@ func (s *RuleSet) Apply(req *http.Request) (*http.Response, []string) {
 	var hits []string
 	for _, r := range s.List() {
 		if !r.Enabled || !r.Match.matches(req) {
+			continue
+		}
+		// A rewrite rule with only response-side fields belongs to
+		// ApplyResponse; counting it here would duplicate its rule hit.
+		if r.Kind == RuleRewrite && !r.hasRequestRewrite() {
 			continue
 		}
 		hits = append(hits, r.Name)
