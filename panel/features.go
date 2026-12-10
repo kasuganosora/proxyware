@@ -55,6 +55,13 @@ type extras struct {
 	configBtn       *widget.Button
 	configExportBtn *widget.Button
 	configImportBtn *widget.Button
+	// Sequence / waterfall view: one read-only PlainTextView whose coloured
+	// runs are the real httptrace phase breakdown of each visible session.
+	waterfall       *widget.PlainTextView
+	waterfallInfo   *widget.Text
+	waterfallIDs    []int
+	waterfallSpans  map[int][]widget.PlainTextSpan
+	waterfallHeader string
 	// Code view: one read-oriented editor plus a language switch.
 	codeEditor       *widget.TextArea
 	codeInfo         *widget.Text
@@ -122,12 +129,13 @@ func (c *Controller) initExtras(parent appendable) {
 	cfg, tree := c.cfg, c.tree
 	e := &extras{splitRatio: 0.60}
 
-	// Eight tabs must fit the detail column. The library charges SpaceMD*2 per
-	// tab header; at the default 16 that is 256px of padding alone and the
-	// last tab ("暂停") is clipped. A Tabs-only config keeps the shared
-	// spacing for every other widget unchanged.
+	// Ten tabs must fit the detail column. The library charges SpaceMD*2 per
+	// tab header; at the default 16 that is 320px of padding alone and the
+	// last tab ("时序") is clipped. A Tabs-only config keeps the shared
+	// spacing for every other widget unchanged, and 6 leaves the ten headers
+	// inside the ~484pt detail width (see the real-frame tab budget guards).
 	tabsCfg := *cfg
-	e.tabsSpaceMD = 8
+	e.tabsSpaceMD = 5.5
 	tabsCfg.SpaceMD = e.tabsSpaceMD
 	e.viewTabs = widget.NewTabs(tree, []widget.TabPanel{
 		{Value: "text", Label: "Text"},
@@ -139,6 +147,7 @@ func (c *Controller) initExtras(parent appendable) {
 		{Value: "rules", Label: "规则"},
 		{Value: "paused", Label: "暂停"},
 		{Value: "code", Label: "代码"},
+		{Value: "waterfall", Label: "时序"},
 	}, &tabsCfg)
 	e.viewTabs.OnChange(func(v string) { c.setView(v) })
 
@@ -213,6 +222,16 @@ func (c *Controller) initExtras(parent appendable) {
 	e.kernelStateText2 = widget.NewText(tree, "", cfg)
 	e.kernelStateText2.SetFontSize(12)
 	e.kernelStateText2.SetColor(textMuted)
+	e.waterfallSpans = make(map[int][]widget.PlainTextSpan)
+	e.waterfall = widget.NewPlainTextView(tree, cfg)
+	e.waterfall.SetShowLineNumbers(false)
+	e.waterfall.SetHighlighter(func(line int, _ string) []widget.PlainTextSpan {
+		return e.waterfallSpans[line]
+	})
+	e.waterfall.OnLineClick(func(line int) { c.selectWaterfallLine(line) })
+	e.waterfallInfo = widget.NewText(tree, "", cfg)
+	e.waterfallInfo.SetFontSize(12)
+	e.waterfallInfo.SetColor(textMuted)
 	e.codeLang = capture.SnippetCurl
 	e.codeInfo = widget.NewText(tree, "", cfg)
 	e.codeInfo.SetFontSize(12)
@@ -361,6 +380,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
+		e.waterfall, e.waterfallInfo,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
@@ -855,6 +875,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 		e.configBtn, e.configExportBtn, e.configImportBtn,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
+		e.waterfall, e.waterfallInfo,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor, e.kernelEditorInfo,
 		e.kernelSave, e.kernelCancel,
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
@@ -913,6 +934,9 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.codeLangBtn, dx, detailY+28, 128, 30)
 		c.set(e.copyCodeBtn, dx+136, detailY+28, 96, 30)
 		c.set(e.codeEditor, dx, detailY+66, dw, detailH-66)
+	case "waterfall":
+		c.set(e.waterfallInfo, dx, detailY, dw, 22)
+		c.set(e.waterfall, dx, detailY+28, dw, detailH-28)
 	case "hosts":
 		c.set(e.hostInfo, dx, detailY, dw, 22)
 		c.set(e.hostTree, dx, detailY+28, dw, detailH-28)
@@ -992,6 +1016,8 @@ func (c *Controller) refreshExtras() {
 		c.updateKernelState()
 	case "code":
 		c.refreshCodeView()
+	case "waterfall":
+		c.refreshWaterfall()
 	case "hosts":
 		c.rebuildHostTree()
 	case "rules", "paused":
@@ -1080,7 +1106,7 @@ func (c *Controller) showToast(msg string) {
 // place() and updateDetail() cannot disagree about which surface is active.
 func (c *Controller) extraViewsActive() bool {
 	switch c.view {
-	case "diff", "stats", "hosts", "rules", "paused", "code":
+	case "diff", "stats", "hosts", "rules", "paused", "code", "waterfall":
 		return true
 	}
 	return false

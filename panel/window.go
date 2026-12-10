@@ -1668,6 +1668,9 @@ func (c *Controller) detailKey() string {
 	if c.view == "code" {
 		return base + "|code|" + string(c.ex.codeLang)
 	}
+	if c.view == "waterfall" {
+		return base + "|wf|" + c.waterfallKey()
+	}
 	if c.view == "replay" {
 		return fmt.Sprintf("%s|replay|%d|%s|%s|%s|%s|%d", base, c.rpFromID,
 			c.rpMethod.Value(), c.rpURL.Value(), c.rpHeaders.Value(),
@@ -1717,6 +1720,9 @@ func (c *Controller) updateDetail() {
 		case "code":
 			c.metaText.SetText(fmt.Sprintf("生成代码 · #%d", c.selectedID()))
 			c.metricsText.SetText("语言 " + c.ex.codeLang.Label() + " · 点「语言」切换 · 点「复制代码」写入剪贴板")
+		case "waterfall":
+			c.metaText.SetText("时序瀑布 · DNS / TCP / TLS / 发送 / 等待 / 接收")
+			c.metricsText.SetText("按当前筛选的会话排序 · 点击任意行选中该会话")
 		case "stats":
 			c.metaText.SetText("流量统计 · 按状态码分布")
 			c.metricsText.SetText("状态码柱状图 + 错误 / 回放 / 流量汇总")
