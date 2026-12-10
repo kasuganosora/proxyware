@@ -24,8 +24,7 @@ var referenceTitles = []string{
 }
 
 // referenceWidths are the column widths measured on the reference frame in
-// logical points. URL is the auto column (308pt there, the remaining width
-// here), so it is excluded from the fixed-width comparison.
+// logical points. URL is the auto column, so its reference width is 0 here.
 var referenceWidths = []float32{
 	34, 0, 113, 59, 62, 73, 63, 58, 58, 25, 37, 82, 106,
 }
@@ -43,8 +42,13 @@ func TestProxymanListHeaderIsStrictlyReproduced(t *testing.T) {
 		if col.Title != referenceTitles[i] {
 			t.Errorf("column %d title = %q, want %q", i, col.Title, referenceTitles[i])
 		}
-		if col.Width != referenceWidths[i] {
-			t.Errorf("column %d (%s) width = %.0f, want %.0f", i, col.Title, col.Width, referenceWidths[i])
+		spec := listColumnSpecs[i]
+		if spec.refWidth != referenceWidths[i] {
+			t.Errorf("column %d reference width drifted: %.0f vs %.0f", i, spec.refWidth, referenceWidths[i])
+		}
+		if col.Width != spec.refWidth+spec.padComp {
+			t.Errorf("column %d (%s) width = %.0f, want %.0f + %.0f gutter compensation",
+				i, col.Title, col.Width, spec.refWidth, spec.padComp)
 		}
 		if col.ColKey != tableKeys[i] {
 			t.Errorf("column %d key = %q, tableKeys = %q", i, col.ColKey, tableKeys[i])
@@ -60,14 +64,24 @@ func TestProxymanListHeaderIsStrictlyReproduced(t *testing.T) {
 	if listRowH != 28 || listHeaderH != 32 || !onGrid(listRowH) || !onGrid(listHeaderH) {
 		t.Errorf("rhythm constants drifted: row %.0f header %.0f", listRowH, listHeaderH)
 	}
+	if c.table.CellInset() != listCellInset {
+		t.Errorf("reading gutter %.0f, want %.0f", c.table.CellInset(), listCellInset)
+	}
 	if c.table.GutterWidth() != listGutterW || c.table.HeaderHeight() != listHeaderH ||
 		c.table.RowHeight() != listRowH {
 		t.Errorf("rhythm drifted: gutter %.0f header %.0f row %.0f",
 			c.table.GutterWidth(), c.table.HeaderHeight(), c.table.RowHeight())
 	}
-	// The fixed widths plus the gutter leave the whole width to URL.
-	if w := listAutoWidth(1108); w < 300 || w > 320 {
-		t.Errorf("URL auto width %.1f on the reference frame is not ~308", w)
+	// The compensated fixed widths plus the gutter leave the rest to URL.
+	if w := listAutoWidth(1120); w < 260 || w > 290 {
+		t.Errorf("URL auto width %.1f at 1280pt is out of the expected range", w)
+	}
+	var comp float32
+	for _, spec := range listColumnSpecs {
+		comp += spec.padComp
+	}
+	if comp != 50 {
+		t.Errorf("gutter compensation totals %.0f, want 50 (audited against text widths)", comp)
 	}
 }
 
@@ -233,8 +247,9 @@ func TestProxymanListFrameMatchesReferencePalette(t *testing.T) {
 	// The gutter dot is offset from the gutter centre, as in the reference.
 	near("green dot", float64(b.X+listGutterW/2+5.5), rowY(0), listDot)
 	// Blue method pill, dark green status pill and a vertical hairline.
-	methodX := float64(listColumnX(b.X, b.Width, 3) + 3)
-	statusX := float64(listColumnX(b.X, b.Width, 4) + 2)
+	// The pill starts at the 8pt inset and its glyphs another pad inside it.
+	methodX := float64(listColumnX(b.X, b.Width, 3) + listCellInset + 1)
+	statusX := float64(listColumnX(b.X, b.Width, 4) + listCellInset + 1)
 	// Sample the pill's lower edge: the centre of a 14pt pill is glyph ink.
 	pillY := rowY(1) + float64(listBadgeH)/2 - 2
 	near("method pill", methodX, pillY, listMethodBadge)
@@ -276,4 +291,94 @@ func abs(v float32) float32 {
 		return -v
 	}
 	return v
+}
+
+// Every header and every typical cell value must fit inside the reading
+// gutter. This is why only six columns give up part of the auto URL width:
+// the compensation is derived from real glyph advances, not guessed.
+func TestProxymanListTextFitsInsideReadingGutter(t *testing.T) {
+	env := newTestEnv(t, 1280, 800)
+	defer env.close()
+	drawn := func(txt string, size float32) float32 {
+		w := env.cfg.TextRenderer.MeasureText(txt, size)
+		if n := len([]rune(txt)); n > 1 {
+			w += env.cfg.Tracking(size) * float32(n-1)
+		}
+		return w
+	}
+	width := func(i int) float32 {
+		w := listColumnSpecs[i].refWidth + listColumnSpecs[i].padComp
+		if w <= 0 {
+			w = listAutoWidth(1120)
+		}
+		return w
+	}
+	for i, spec := range listColumnSpecs {
+		avail := width(i) - 2*listCellInset
+		if avail < 16 {
+			t.Errorf("%s has only %.0fpt of text space", spec.title, avail)
+		}
+		if need := drawn(spec.title, 7); need > avail {
+			t.Errorf("header %q needs %.1fpt but only %.1fpt is usable", spec.title, need, avail)
+		}
+	}
+	// Representative cell values, including the widest ones the fixture can
+	// produce. icon/badge columns reserve their decoration's leading space.
+	for _, tc := range []struct {
+		col   int
+		text  string
+		extra float32
+	}{
+		{0, "174", 0}, {2, "Google Chrome", listIconD + 4},
+		{3, "CONNECT", 5}, {4, "TUNNEL", 4}, {5, "22:40:03.565", 0},
+		{6, "501 ms", 0}, {7, "15.4 KB", 0}, {8, "53 bytes", 0},
+		{12, "重点排查", 0},
+	} {
+		avail := width(tc.col) - 2*listCellInset - tc.extra
+		if need := drawn(tc.text, 7.5); need > avail {
+			t.Errorf("%s cell %q needs %.1fpt but only %.1fpt is usable",
+				listColumnSpecs[tc.col].title, tc.text, need, avail)
+		}
+	}
+}
+
+// A real frame proves the gutter is actually empty space: no glyph may sit
+// within 6pt of a column divider on an unselected row.
+func TestProxymanListReadingGutterIsVisibleOnRealFrame(t *testing.T) {
+	env := newTestEnv(t, 1280, 800)
+	defer env.close()
+	store := capture.NewStore()
+	proxy := capture.NewProxy("127.0.0.1:0", store)
+	c, root := newController(t, env.tree, env.cfg, store, proxy)
+	listFixture(t, c, store)
+	c.Layout(env.tree, root, 1280, 800)
+	env.renderFrames(root, 3)
+	img, err := env.screenshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scale := float64(img.Bounds().Dx()) / 1280
+	bright := func(x, y float64) bool {
+		p := img.At(int(x*scale), int(y*scale))
+		r, g, b, _ := p.RGBA()
+		return float32(r)/65535 > 0.55 && float32(g)/65535 > 0.55 && float32(b)/65535 > 0.55
+	}
+	b := c.table.Bounds()
+	for _, row := range []int{1, 2, 3} {
+		cy := float64(b.Y + listHeaderH + float32(row)*listRowH + listRowH/2)
+		for ci, spec := range listColumnSpecs {
+			x0 := float64(listColumnX(b.X, b.Width, ci))
+			ink := 0
+			for dx := 1.0; dx < 6; dx += 0.5 {
+				for dy := -6.0; dy <= 6; dy += 1 {
+					if bright(x0+dx, cy+dy) {
+						ink++
+					}
+				}
+			}
+			if ink > 12 {
+				t.Errorf("row %d column %s: %d glyph pixels within 6pt of the divider", row, spec.title, ink)
+			}
+		}
+	}
 }

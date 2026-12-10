@@ -31,6 +31,10 @@ const (
 	listBadgeH float32 = 14
 	listDotD   float32 = 10
 	listIconD  float32 = 12
+
+	// Reading gutter between the glyphs and the column divider. It is a
+	// table-level override of the shared, page-level SpaceMD token.
+	listCellInset float32 = 8
 )
 
 // Palette sampled from the reference frame. The selected row is a solid
@@ -64,25 +68,49 @@ var listChrome = widget.TableChrome{
 	Divider:   listDivider,
 }
 
-// listColumns is the exact header order and proportion of the reference:
+// listColumnSpec keeps the reference frame's measured widths (refWidth)
+// separate from the reading gutter compensation (padComp). Widening the
+// cell inset to listCellInset would otherwise eat 16pt out of every narrow
+// column and clip its header, so only the columns that actually need it
+// give up part of the auto URL width. The two numbers are audited together
+// in proxyman_list_test.go.
+type listColumnSpec struct {
+	key, title string
+	refWidth   float32
+	padComp    float32
+	align      widget.TableColumnAlign
+	ellipsis   bool
+}
+
+var listColumnSpecs = []listColumnSpec{
+	{"id", "#", 34, 0, widget.TableAlignRight, false},
+	{"url", "URL", 0, 0, widget.TableAlignLeft, true}, // auto
+	{"client", "Client", 113, 0, widget.TableAlignLeft, true},
+	{"method", "Method", 59, 13, widget.TableAlignLeft, false},
+	{"status", "Status", 62, 4, widget.TableAlignLeft, false},
+	{"time", "Time", 73, 9, widget.TableAlignLeft, false},
+	{"duration", "Duration", 63, 0, widget.TableAlignRight, false},
+	{"request", "Request", 58, 0, widget.TableAlignRight, false},
+	{"size", "Response", 58, 4, widget.TableAlignRight, false},
+	{"ssl", "SSL", 25, 11, widget.TableAlignCenter, false},
+	{"edited", "Edited", 37, 9, widget.TableAlignCenter, false},
+	{"tools", "Tools", 82, 0, widget.TableAlignLeft, false},
+	{"comment", "Comment", 106, 0, widget.TableAlignLeft, true},
+}
+
+// listColumns is the exact header order of the reference:
 // # · URL · Client · Method · Status · Time · Duration · Request ·
 // Response · SSL · Edited · Tools · Comment.
 func listColumns() []widget.TableColumn {
-	return []widget.TableColumn{
-		{ColKey: "id", Title: "#", Width: 34, Align: widget.TableAlignRight, Sorter: true},
-		{ColKey: "url", Title: "URL", Width: 0, Ellipsis: true, Sorter: true}, // auto
-		{ColKey: "client", Title: "Client", Width: 113, Ellipsis: true, Sorter: true},
-		{ColKey: "method", Title: "Method", Width: 59, Sorter: true},
-		{ColKey: "status", Title: "Status", Width: 62, Sorter: true},
-		{ColKey: "time", Title: "Time", Width: 73, Sorter: true},
-		{ColKey: "duration", Title: "Duration", Width: 63, Align: widget.TableAlignRight, Sorter: true},
-		{ColKey: "request", Title: "Request", Width: 58, Align: widget.TableAlignRight, Sorter: true},
-		{ColKey: "size", Title: "Response", Width: 58, Align: widget.TableAlignRight, Sorter: true},
-		{ColKey: "ssl", Title: "SSL", Width: 25, Align: widget.TableAlignCenter, Sorter: true},
-		{ColKey: "edited", Title: "Edited", Width: 37, Align: widget.TableAlignCenter, Sorter: true},
-		{ColKey: "tools", Title: "Tools", Width: 82, Sorter: true},
-		{ColKey: "comment", Title: "Comment", Width: 106, Ellipsis: true, Sorter: true},
+	cols := make([]widget.TableColumn, 0, len(listColumnSpecs))
+	for _, spec := range listColumnSpecs {
+		cols = append(cols, widget.TableColumn{
+			ColKey: spec.key, Title: spec.title,
+			Width: spec.refWidth + spec.padComp,
+			Align: spec.align, Ellipsis: spec.ellipsis, Sorter: true,
+		})
 	}
+	return cols
 }
 
 // listSizeLabel uses Proxyman's human-readable body sizes: "53 bytes",

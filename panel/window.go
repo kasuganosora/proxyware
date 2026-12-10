@@ -411,7 +411,6 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	// gets its own tight-padding Config copy while every other widget keeps
 	// the shared Config.
 	tableCfg := *cfg
-	tableCfg.SpaceMD = 3
 	tableCfg.FontSize = 7.5
 	tableCfg.FontSizeSm = 7
 	tableCfg.BgColor = listCanvasBg
@@ -421,6 +420,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.table.SetRowHeight(listRowH)
 	c.table.SetHeaderHeight(listHeaderH)
 	c.table.SetGutterWidth(listGutterW)
+	c.table.SetCellInset(listCellInset)
 	c.table.SetChrome(listChrome)
 	c.table.SetColumnDividers(true)
 	c.table.SetRowDividers(false)
