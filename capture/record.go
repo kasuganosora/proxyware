@@ -216,11 +216,32 @@ func (r *Record) SchemeLabel() string {
 	return strings.ToUpper(r.Scheme)
 }
 
-// FilterText is the haystack used by the search box.
+// ContentTypeLabel returns the response Content-Type, falling back to the
+// request header for record sets that only captured one side (imports,
+// paused exchanges). An empty string means no content type was observed.
+func (r *Record) ContentTypeLabel() string {
+	for _, h := range r.RespHeaders {
+		if strings.EqualFold(h.Key, "Content-Type") {
+			return h.Value
+		}
+	}
+	for _, h := range r.ReqHeaders {
+		if strings.EqualFold(h.Key, "Content-Type") {
+			return h.Value
+		}
+	}
+	return ""
+}
+
+// FilterText is the haystack used by the search box. It deliberately includes
+// annotations and protocol metadata: a tag added in the inspector should be
+// findable by typing it, not only through a structured key.
 func (r *Record) FilterText() string {
 	return strings.ToLower(strings.Join([]string{
 		r.Method, r.Host, r.Path, r.URL, r.Status, r.Reason, r.Scheme, r.Source,
-		r.ReplayLabel(),
+		r.ReplayLabel(), r.ProtocolLabel(), r.ContentTypeLabel(),
+		r.Note, strings.Join(r.Tags, " "), strings.Join(r.RuleHits, " "),
+		r.Breakpoint, r.ClientAddr,
 	}, " "))
 }
 

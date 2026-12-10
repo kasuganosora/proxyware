@@ -20,6 +20,13 @@ type Filter struct {
 	Source string
 	ID     int
 	Query  string
+	// Structured keys for the metadata a debugging proxy is expected to
+	// filter on: MIME type, wire protocol, annotations and capture flags.
+	ContentType string
+	Protocol    string
+	Tag         string
+	Note        string
+	Flag        string
 
 	// Numeric range constraints. A zero bound means "no limit", which lets a
 	// plain query and the default slider positions stay inert. Duration is in
@@ -34,7 +41,8 @@ type Filter struct {
 // IsStructured reports whether the query used at least one field constraint.
 func (f Filter) IsStructured() bool {
 	return f.Host != "" || f.Method != "" || f.Status != "" || f.Body != "" ||
-		f.Scheme != "" || f.Source != "" || f.ID > 0 ||
+		f.Scheme != "" || f.Source != "" || f.ID > 0 || f.ContentType != "" ||
+		f.Protocol != "" || f.Tag != "" || f.Note != "" || f.Flag != "" ||
 		f.MinDuration > 0 || f.MaxDuration > 0 || f.MinSize > 0 || f.MaxSize > 0
 }
 
@@ -64,6 +72,24 @@ func ParseFilter(query string) Filter {
 			f.Scheme = value
 		case "source":
 			f.Source = value
+		case "type", "mime", "content-type":
+			f.ContentType = value
+		// "proto" is a long-standing alias for the transport scheme (http vs
+		// https); "protocol" matches the wire protocol label instead. Do not
+		// alias "http": the search box routinely receives pasted URLs, and
+		// "http://x" must stay free text.
+		case "protocol":
+			f.Protocol = normaliseProtocolFilter(value)
+		case "tag":
+			f.Tag = value
+		case "note":
+			f.Note = value
+		case "flag", "is":
+			if knownFilterFlag(value) {
+				f.Flag = value
+			} else {
+				free = append(free, tok)
+			}
 		case "id":
 			if n, err := strconv.Atoi(value); err == nil && n > 0 {
 				f.ID = n
@@ -244,6 +270,30 @@ func (f Filter) Match(r *Record) bool {
 	if f.Status != "" && !statusMatches(r, f.Status) {
 		return false
 	}
+	if f.ContentType != "" && !strings.Contains(strings.ToLower(r.ContentTypeLabel()), f.ContentType) {
+		return false
+	}
+	if f.Protocol != "" && !strings.Contains(strings.ToLower(r.ProtocolLabel()), f.Protocol) {
+		return false
+	}
+	if f.Note != "" && !strings.Contains(strings.ToLower(r.Note), f.Note) {
+		return false
+	}
+	if f.Tag != "" {
+		found := false
+		for _, tag := range r.Tags {
+			if strings.Contains(strings.ToLower(tag), f.Tag) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	if f.Flag != "" && !filterFlagMatches(r, f.Flag) {
+		return false
+	}
 	if f.Body != "" {
 		hay := strings.ToLower(r.ReqBody + "\n" + r.RespBody)
 		if !strings.Contains(hay, f.Body) {
@@ -257,6 +307,52 @@ func (f Filter) Match(r *Record) bool {
 		}
 	}
 	return true
+}
+
+// normaliseProtocolFilter expands the short spellings people actually type
+// into the corresponding fragment of Record.ProtocolLabel().
+func normaliseProtocolFilter(v string) string {
+	switch v {
+	case "h1", "http1", "http/1", "http/1.1":
+		return "http/1"
+	case "h2", "http2", "http/2", "http/2.0":
+		return "http/2"
+	case "ws", "websocket":
+		return "websocket"
+	case "connect", "https/connect":
+		return "https/connect"
+	}
+	return v
+}
+
+// knownFilterFlag keeps an unknown flag in the free text instead of silently
+// turning the whole query into a no-match structured filter.
+func knownFilterFlag(v string) bool {
+	switch v {
+	case "mitm", "tunnel", "replay", "websocket", "ws", "h2", "error", "err":
+		return true
+	}
+	return false
+}
+
+func filterFlagMatches(r *Record, flag string) bool {
+	proto := strings.ToLower(r.ProtocolLabel())
+	switch flag {
+	case "mitm":
+		return r.MITM
+	case "tunnel":
+		return r.Tunnel
+	case "replay":
+		return strings.EqualFold(r.Source, "replay") || r.ReplayOf > 0
+	case "websocket", "ws":
+		return strings.Contains(proto, "websocket")
+	case "h2":
+		return strings.Contains(proto, "http/2")
+	case "error", "err":
+		return strings.EqualFold(r.Status, "ERR") || strings.HasPrefix(r.Status, "4") ||
+			strings.HasPrefix(r.Status, "5")
+	}
+	return false
 }
 
 func statusMatches(r *Record, want string) bool {

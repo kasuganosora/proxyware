@@ -57,3 +57,29 @@ func TestPrintSessionDiffRejectsBadSpecs(t *testing.T) {
 		t.Fatalf("valid diff spec returned %d", code)
 	}
 }
+
+// The CLI's -filter / -delete-matching share ParseFilter with the GUI search
+// box; the new metadata keys must work headlessly as well.
+func TestCLIFilterUsesMetadataKeys(t *testing.T) {
+	records := []capture.Record{
+		{ID: 1, Method: "GET", Host: "api.example.com", Status: "200", Proto: "HTTP/1.1",
+			RespHeaders: []capture.Header{{Key: "Content-Type", Value: "application/json"}},
+			Tags:        []string{"重点"}, Note: "排查"},
+		{ID: 2, Method: "GET", Host: "api.example.com", Status: "500", Proto: "HTTP/2.0",
+			MITM: true, Source: "replay", ReplayOf: 1},
+	}
+	for _, q := range []string{"type:json", "tag:重点", "note:排查", "protocol:h2",
+		"flag:mitm", "flag:replay", "flag:error", "proto:http"} {
+		if code := printFilteredSessions(records, q); code != 0 {
+			t.Errorf("CLI filter %q returned %d", q, code)
+		}
+	}
+	store := capture.NewStore()
+	for i := range records {
+		r := records[i]
+		store.Add(&r)
+	}
+	if n := store.DeleteMatching(capture.ParseFilter("tag:重点")); n != 1 || store.Len() != 1 {
+		t.Errorf("-delete-matching with a tag removed %d (remaining %d)", n, store.Len())
+	}
+}
