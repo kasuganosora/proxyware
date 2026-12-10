@@ -59,6 +59,11 @@ type Proxy struct {
 	spoolMu  sync.RWMutex
 	spoolDir string
 
+	// Live client-side network condition. Read once per exchange so the GUI
+	// can toggle it while requests are in flight.
+	throttleMu sync.RWMutex
+	throttle   Throttle
+
 	pacMu sync.RWMutex
 	pac   *SystemProxyConfig
 

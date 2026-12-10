@@ -53,7 +53,7 @@ type exchange struct {
 // the request-side features, performs the upstream round trip and applies the
 // response-side features. An error means the upstream hop failed; the Record
 // has already been completed with ERR and the caller should send a 502.
-func (p *Proxy) runExchange(req *http.Request, meta exchangeMeta) (*exchange, error) {
+func (p *Proxy) runExchange(req *http.Request, meta exchangeMeta) (ex *exchange, err error) {
 	start := time.Now()
 	reqPrefix, reqTrunc := readPreview(req.Body, MaxBodyBytes)
 	reqCapture := previewBytes(reqPrefix, reqTrunc, MaxBodyBytes)
@@ -110,7 +110,15 @@ func (p *Proxy) runExchange(req *http.Request, meta exchangeMeta) (*exchange, er
 		Breakpoint: "",
 	}
 	id := p.Store.Add(rec)
-	ex := &exchange{id: id, start: start, store: p.Store}
+	ex = &exchange{id: id, start: start, store: p.Store}
+	// A defer covers every exit (real upstream hop, rule-synthesised reply,
+	// dropped breakpoint and upstream failure), so the network condition is
+	// applied exactly once and on the same path as the write-back.
+	defer func() {
+		if !ex.dropped {
+			p.applyThrottle(ex)
+		}
+	}()
 
 	out := req.Clone(req.Context())
 	out.RequestURI = ""

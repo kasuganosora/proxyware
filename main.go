@@ -38,6 +38,9 @@ func main() {
 	replayCount := flag.Int("replay-count", 1, "配合 -replay：Advanced Repeat 发送次数（上限 100）")
 	replayInterval := flag.Int("replay-interval", 0, "配合 -replay：每次发送间隔，单位毫秒")
 	replayConcurrency := flag.Int("replay-concurrency", 1, "配合 -replay：同时在途的发送数（上限 16）")
+	throttlePreset := flag.String("throttle", "off", "网络节流预设：off/4g/3g/slow-3g/edge/56k")
+	throttleLatency := flag.Int("throttle-latency", 0, "覆盖节流预设的客户端延迟，单位毫秒")
+	throttleRate := flag.Int("throttle-rate", 0, "覆盖节流预设的客户端带宽，单位 B/s（0 = 不限）")
 	backend := flag.String("backend", "auto", "渲染后端：auto / metal / vulkan / gl")
 	maxSessions := flag.Int("max-sessions", 0, "最多保留的会话数，0 表示不限制")
 	autoSave := flag.Bool("autosave", false, "把会话自动保存到 -session-file 指定的文件")
@@ -132,6 +135,9 @@ func main() {
 		CADir:            *caDir,
 		MITMHosts:        *mitmHosts,
 		MITMBypass:       *mitmBypass,
+		ThrottlePreset:   *throttlePreset,
+		ThrottleLatency:  time.Duration(*throttleLatency) * time.Millisecond,
+		ThrottleRate:     *throttleRate,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "代理配置失败：%v\n", err)
 		os.Exit(1)
@@ -308,6 +314,11 @@ type proxyOptions struct {
 	CADir            string
 	MITMHosts        string
 	MITMBypass       string
+	// Network-condition simulation: a preset, optionally overridden by an
+	// explicit latency / bandwidth for scripted diagnostics.
+	ThrottlePreset  string
+	ThrottleLatency time.Duration
+	ThrottleRate    int
 }
 
 func configureProxy(p *capture.Proxy, o proxyOptions) error {
@@ -346,6 +357,27 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 		}
 		p.SetMITMHosts(splitList(o.MITMHosts), splitList(o.MITMBypass))
 		fmt.Println(p.CA().InstallGuide())
+	}
+	// Explicit values override the named preset, so "-throttle 3g
+	// -throttle-latency 1000" is a valid custom profile.
+	if o.ThrottlePreset != "" || o.ThrottleLatency > 0 || o.ThrottleRate > 0 {
+		name := o.ThrottlePreset
+		if name == "" {
+			name = "off"
+		}
+		t, err := capture.ParseThrottlePreset(name)
+		if err != nil {
+			return err
+		}
+		if o.ThrottleLatency > 0 {
+			t.Latency = o.ThrottleLatency
+		}
+		if o.ThrottleRate > 0 {
+			t.BytesPerSecond = o.ThrottleRate
+		}
+		if err := p.SetThrottle(t); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -439,6 +471,9 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 	}
 	records := store.Snapshot()
 	fmt.Printf("代理 %s 抓取到 %d 条会话：\n", proxy.ListenAddr(), len(records))
+	if t := proxy.Throttle(); t.Enabled() {
+		fmt.Printf("网络节流：%s\n", t.Label())
+	}
 	for _, r := range records {
 		fmt.Printf("  #%-2d %-7s %-42s %-10s %-9s %s\n",
 			r.ID, r.Method, truncate(r.Target(), 42), r.StatusLabel(),
