@@ -30,19 +30,11 @@ func sortFixture(t *testing.T) *Controller {
 	return c
 }
 
-// headerCenter reconstructs the real hit target of a column from the same
-// geometry the library uses: gutter, fixed widths and one auto (URL) column.
+// headerCenter takes the real hit target straight from the library's
+// ColumnBounds; hosts no longer reconstruct gutter + fixed/auto widths.
 func headerCenter(c *Controller, col int) (x, y float32) {
-	b := c.table.Bounds()
-	w := b.Width
-	x = listColumnX(b.X, w, col)
-	cols := listColumns()
-	if cols[col].Width > 0 {
-		x += cols[col].Width / 2
-	} else {
-		x += listAutoWidth(w) / 2
-	}
-	return x, b.Y + listHeaderH/2
+	b := c.table.ColumnBounds(col)
+	return b.X + b.Width/2, c.table.Bounds().Y + listHeaderH/2
 }
 
 func sortVisibleIDs(c *Controller) []int {

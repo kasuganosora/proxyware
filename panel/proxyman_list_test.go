@@ -31,6 +31,7 @@ var referenceWidths = []float32{
 
 func TestProxymanListHeaderIsStrictlyReproduced(t *testing.T) {
 	c := newKernelController(t)
+	c.place(1280, 800)
 	cols := c.table.Columns()
 	if len(cols) != len(referenceTitles) {
 		t.Fatalf("list has %d columns, want %d", len(cols), len(referenceTitles))
@@ -46,9 +47,9 @@ func TestProxymanListHeaderIsStrictlyReproduced(t *testing.T) {
 		if spec.refWidth != referenceWidths[i] {
 			t.Errorf("column %d reference width drifted: %.0f vs %.0f", i, spec.refWidth, referenceWidths[i])
 		}
-		if col.Width != spec.refWidth+spec.padComp {
-			t.Errorf("column %d (%s) width = %.0f, want %.0f + %.0f gutter compensation",
-				i, col.Title, col.Width, spec.refWidth, spec.padComp)
+		if col.Width != spec.refWidth {
+			t.Errorf("column %d (%s) content width = %.0f, want reference %.0f",
+				i, col.Title, col.Width, spec.refWidth)
 		}
 		if col.ColKey != tableKeys[i] {
 			t.Errorf("column %d key = %q, tableKeys = %q", i, col.ColKey, tableKeys[i])
@@ -72,16 +73,22 @@ func TestProxymanListHeaderIsStrictlyReproduced(t *testing.T) {
 		t.Errorf("rhythm drifted: gutter %.0f header %.0f row %.0f",
 			c.table.GutterWidth(), c.table.HeaderHeight(), c.table.RowHeight())
 	}
-	// The compensated fixed widths plus the gutter leave the rest to URL.
-	if w := listAutoWidth(1120); w < 260 || w > 290 {
+	// ColumnBounds is the single geometry source. A headless tree has no
+	// TextRenderer to measure glyphs with, so the library cannot fit any
+	// inset shortfall here and every column stays at its reference width;
+	// real frames (with rows) get need-based compensation instead.
+	if w := listAutoWidth(c); w < 260 || w > 330 {
 		t.Errorf("URL auto width %.1f at 1280pt is out of the expected range", w)
 	}
-	var comp float32
-	for _, spec := range listColumnSpecs {
-		comp += spec.padComp
-	}
-	if comp != 50 {
-		t.Errorf("gutter compensation totals %.0f, want 50 (audited against text widths)", comp)
+	for i := range listColumnSpecs {
+		b := c.table.ColumnBounds(i)
+		want := listColumnSpecs[i].refWidth
+		if want == 0 {
+			want = listAutoWidth(c)
+		}
+		if b.Width != want {
+			t.Errorf("column %d resolved width %.1f, want %.1f", i, b.Width, want)
+		}
 	}
 }
 
@@ -248,13 +255,13 @@ func TestProxymanListFrameMatchesReferencePalette(t *testing.T) {
 	near("green dot", float64(b.X+listGutterW/2+5.5), rowY(0), listDot)
 	// Blue method pill, dark green status pill and a vertical hairline.
 	// The pill starts at the 8pt inset and its glyphs another pad inside it.
-	methodX := float64(listColumnX(b.X, b.Width, 3) + listCellInset + 1)
-	statusX := float64(listColumnX(b.X, b.Width, 4) + listCellInset + 1)
+	methodX := float64(listColumnX(c, 3) + listCellInset + 1)
+	statusX := float64(listColumnX(c, 4) + listCellInset + 1)
 	// Sample the pill's lower edge: the centre of a 14pt pill is glyph ink.
 	pillY := rowY(1) + float64(listBadgeH)/2 - 2
 	near("method pill", methodX, pillY, listMethodBadge)
 	near("status pill", statusX, pillY, listStatusBadge)
-	near("column divider", float64(listColumnX(b.X, b.Width, 6)), rowY(1), listDivider)
+	near("column divider", float64(listColumnX(c, 6)), rowY(1), listDivider)
 	// Green dots repeat at exactly the compact row rhythm.
 	var dots []float64
 	for y := rowY(0) - 20; y < rowY(9); y++ {
@@ -294,25 +301,20 @@ func abs(v float32) float32 {
 }
 
 // Every header and every typical cell value must fit inside the reading
-// gutter. This is why only six columns give up part of the auto URL width:
-// the compensation is derived from real glyph advances, not guessed.
+// gutter. Widths come from the library's ColumnBounds and the drawn-width
+// measure comes from widget.MeasuredWidth, so no geometry is duplicated.
 func TestProxymanListTextFitsInsideReadingGutter(t *testing.T) {
 	env := newTestEnv(t, 1280, 800)
 	defer env.close()
+	store := capture.NewStore()
+	proxy := capture.NewProxy("127.0.0.1:0", store)
+	c, root := newController(t, env.tree, env.cfg, store, proxy)
+	listFixture(t, c, store)
+	c.Layout(env.tree, root, 1280, 800)
 	drawn := func(txt string, size float32) float32 {
-		w := env.cfg.TextRenderer.MeasureText(txt, size)
-		if n := len([]rune(txt)); n > 1 {
-			w += env.cfg.Tracking(size) * float32(n-1)
-		}
-		return w
+		return widget.MeasuredWidth(env.cfg, txt, size)
 	}
-	width := func(i int) float32 {
-		w := listColumnSpecs[i].refWidth + listColumnSpecs[i].padComp
-		if w <= 0 {
-			w = listAutoWidth(1120)
-		}
-		return w
-	}
+	width := func(i int) float32 { return c.table.ColumnBounds(i).Width }
 	for i, spec := range listColumnSpecs {
 		avail := width(i) - 2*listCellInset
 		if avail < 16 {
@@ -368,8 +370,8 @@ func TestProxymanListReadingGutterIsVisibleOnRealFrame(t *testing.T) {
 	for _, row := range []int{1, 2, 3} {
 		cy := float64(b.Y + listHeaderH + float32(row)*listRowH + listRowH/2)
 		for ci, spec := range listColumnSpecs {
-			x0 := float64(listColumnX(b.X, b.Width, ci))
-			x1 := float64(listColumnX(b.X, b.Width, ci+1))
+			x0 := float64(listColumnX(c, ci))
+			x1 := float64(listColumnRight(c, ci))
 			for _, edge := range []struct {
 				name string
 				x    float64
@@ -408,8 +410,8 @@ func TestProxymanListTrackedEllipsisStaysInsideItsCell(t *testing.T) {
 	buf := render.NewCommandBuffer()
 	c.table.Draw(buf)
 	b := c.table.Bounds()
-	x0 := listColumnX(b.X, b.Width, listURLColumn)
-	x1 := listColumnX(b.X, b.Width, listURLColumn+1)
+	x0 := listColumnX(c, listURLColumn)
+	x1 := listColumnRight(c, listURLColumn)
 	right := x1 - listCellInset
 	top := b.Y + listHeaderH
 	glyphs, furthest := 0, float32(0)
@@ -438,7 +440,10 @@ func TestProxymanListTrackedEllipsisStaysInsideItsCell(t *testing.T) {
 	if glyphs == 0 {
 		t.Fatal("no URL cell glyphs were drawn")
 	}
-	if furthest < right-12 {
+	// Both the table's text box and the text renderer reserve tracking, so a
+	// truncated URL can stop a few glyphs short of the gutter. It must still
+	// be near it: otherwise no truncation happened and the guard is moot.
+	if furthest < right-16 {
 		t.Errorf("URL text stops at %.1f, %.1f short of the gutter: truncation did not happen",
 			furthest, right-furthest)
 	}

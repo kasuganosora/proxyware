@@ -110,7 +110,7 @@ func TestChromeBoundariesAcrossSizes(t *testing.T) {
 					case *widget.Tabs:
 						var need float32
 						for _, tab := range v.List() {
-							need += measureText(t, env, tab.Label, env.cfg.FontSize) + c.ex.tabsSpaceMD*2
+							need += measureText(t, env, tab.Label, env.cfg.FontSize) + c.ex.viewTabs.TabPadding()*2
 						}
 						if need > b.Width+0.5 {
 							t.Errorf("CLIP-TABS %s %.0f>%.0f", view, need, b.Width)

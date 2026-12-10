@@ -17,17 +17,13 @@ import (
 // the UI library and only needed a host to wire them up. Keeping them in one
 // struct leaves the original window.go layout logic readable.
 type extras struct {
-	viewTabs *widget.Tabs
-	// tabsSpaceMD is the per-tab padding passed to the Tabs-only config. The
-	// frame test sums the tab headers against the available width so adding a
-	// ninth view cannot silently clip the last one.
-	tabsSpaceMD float32
-	ctxMenu     *widget.ContextMenu
-	toast       *widget.Notification
-	splitter    *widget.Splitter
-	diff        *widget.DiffView
-	plot        *widget.Plot
-	statsText   *widget.Text
+	viewTabs  *widget.Tabs
+	ctxMenu   *widget.ContextMenu
+	toast     *widget.Notification
+	splitter  *widget.Splitter
+	diff      *widget.DiffView
+	plot      *widget.Plot
+	statsText *widget.Text
 	// Report actions live in the free lower half of the stats view. Adding
 	// them to the context menu instead would push the already-clamped popup
 	// past the status bar.
@@ -148,14 +144,9 @@ func (c *Controller) initExtras(parent appendable) {
 	// numeric sort is the single source of that order.
 	e := &extras{splitRatio: 0.48, sortKey: "id", sortDesc: false}
 
-	// Ten tabs must fit the detail column. The library charges SpaceMD*2 per
-	// tab header; at the default 16 that is 320px of padding alone and the
-	// last tab ("时序") is clipped. A Tabs-only config keeps the shared
-	// spacing for every other widget unchanged, and 6 leaves the ten headers
-	// inside the ~484pt detail width (see the real-frame tab budget guards).
-	tabsCfg := *cfg
-	e.tabsSpaceMD = 5.5
-	tabsCfg.SpaceMD = e.tabsSpaceMD
+	// Ten tabs must fit the detail column. Tabs owns its header padding now,
+	// so no cloned Config is needed: 5.5pt keeps the ten headers inside the
+	// ~484pt detail width (see the real-frame tab budget guards).
 	e.viewTabs = widget.NewTabs(tree, []widget.TabPanel{
 		{Value: "text", Label: "Text"},
 		{Value: "hex", Label: "Hex"},
@@ -167,7 +158,8 @@ func (c *Controller) initExtras(parent appendable) {
 		{Value: "paused", Label: "暂停"},
 		{Value: "code", Label: "代码"},
 		{Value: "waterfall", Label: "时序"},
-	}, &tabsCfg)
+	}, cfg)
+	e.viewTabs.SetTabPadding(5.5)
 	e.viewTabs.OnChange(func(v string) { c.setView(v) })
 
 	e.ctxMenu = widget.NewContextMenu(tree, cfg)
@@ -979,7 +971,7 @@ func (c *Controller) viewTabsNeed() float32 {
 	}
 	var need float32
 	for _, tab := range c.ex.viewTabs.List() {
-		need += c.cfg.TextRenderer.MeasureText(tab.Label, c.cfg.FontSize) + c.ex.tabsSpaceMD*2
+		need += c.cfg.TextRenderer.MeasureText(tab.Label, c.cfg.FontSize) + c.ex.viewTabs.TabPadding()*2
 	}
 	return need
 }

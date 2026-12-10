@@ -2162,34 +2162,17 @@ func shorten(s string, max int) string {
 }
 
 // fitFields joins fields in priority order, dropping whole trailing fields
-// until the line fits. Clipping a joined string by pixels leaves a dangling
-// separator ("98 B  ·  …"); whole fields read as an intentional summary.
+// until the line fits. The library owns this now (widget.FitFields), so the
+// host and every widget budget captions with the same tracked-width measure.
 func (c *Controller) fitFields(parts []string, sep string, maxW, size float32) string {
-	for n := len(parts); n > 1; n-- {
-		s := strings.Join(parts[:n], sep)
-		if c.textWidth(s, size) <= maxW {
-			return s
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return c.fitText(parts[0], maxW, size)
+	return widget.FitFields(c.cfg, parts, sep, maxW, size)
 }
 
-// textWidth mirrors what the real frame draws: MeasureText plus the
-// size-specific tracking emitText applies per glyph. A rune-count budget
-// (shorten) cannot know whether "www." or a CJK glyph is wide, so fixed
-// limits still handed the renderer strings it had to truncate again.
+// textWidth is the width the real frame draws: font advances plus the
+// size-specific tracking emitText applies per glyph. widget.MeasuredWidth is
+// that measure; the old host-side copy used to drift from the library policy.
 func (c *Controller) textWidth(s string, size float32) float32 {
-	if c.cfg == nil || c.cfg.TextRenderer == nil || s == "" {
-		return 0
-	}
-	w := c.cfg.TextRenderer.MeasureText(s, size)
-	if n := len([]rune(s)); n > 1 {
-		w += c.cfg.Tracking(size) * float32(n-1)
-	}
-	return w
+	return widget.MeasuredWidth(c.cfg, s, size)
 }
 
 // clipLabel fits a Text's current caption to its own bounds. It only calls
@@ -2238,29 +2221,7 @@ func (c *Controller) fitTabsHints() {
 }
 
 // fitText clips to a measured pixel budget, appending one ellipsis at the
-// exact boundary. Widgets whose bounds are not known yet (or headless trees
-// without a TextRenderer) return the original string unchanged.
+// exact boundary. Delegated to widget.FitText (v0.4.0+).
 func (c *Controller) fitText(s string, maxW, size float32) string {
-	if maxW <= 0 || c.cfg == nil || c.cfg.TextRenderer == nil {
-		return s
-	}
-	if c.textWidth(s, size) <= maxW {
-		return s
-	}
-	const dots = "…"
-	avail := maxW - c.textWidth(dots, size)
-	if avail <= 0 {
-		return ""
-	}
-	r := []rune(s)
-	lo, hi := 0, len(r)
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if c.textWidth(string(r[:mid]), size) <= avail {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	return string(r[:lo]) + dots
+	return widget.FitText(c.cfg, s, maxW, size)
 }

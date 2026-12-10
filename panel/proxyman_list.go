@@ -68,34 +68,31 @@ var listChrome = widget.TableChrome{
 	Divider:   listDivider,
 }
 
-// listColumnSpec keeps the reference frame's measured widths (refWidth)
-// separate from the reading gutter compensation (padComp). Widening the
-// cell inset to listCellInset would otherwise eat 16pt out of every narrow
-// column and clip its header, so only the columns that actually need it
-// give up part of the auto URL width. The two numbers are audited together
-// in proxyman_list_test.go.
+// listColumnSpec records the exact widths measured on the reference frame.
+// These are content widths: the UI library's SetCellInset adds the reading
+// gutter on both sides of each fixed column (v0.4.0+), so no host-side
+// compensation is needed and the reference proportions stay untouched.
 type listColumnSpec struct {
 	key, title string
-	refWidth   float32
-	padComp    float32
+	refWidth   float32 // 0 = auto column
 	align      widget.TableColumnAlign
 	ellipsis   bool
 }
 
 var listColumnSpecs = []listColumnSpec{
-	{"id", "#", 34, 0, widget.TableAlignRight, false},
-	{"url", "URL", 0, 0, widget.TableAlignLeft, true}, // auto
-	{"client", "Client", 113, 0, widget.TableAlignLeft, true},
-	{"method", "Method", 59, 13, widget.TableAlignLeft, false},
-	{"status", "Status", 62, 4, widget.TableAlignLeft, false},
-	{"time", "Time", 73, 9, widget.TableAlignLeft, false},
-	{"duration", "Duration", 63, 0, widget.TableAlignRight, false},
-	{"request", "Request", 58, 0, widget.TableAlignRight, false},
-	{"size", "Response", 58, 4, widget.TableAlignRight, false},
-	{"ssl", "SSL", 25, 11, widget.TableAlignCenter, false},
-	{"edited", "Edited", 37, 9, widget.TableAlignCenter, false},
-	{"tools", "Tools", 82, 0, widget.TableAlignLeft, false},
-	{"comment", "Comment", 106, 0, widget.TableAlignLeft, true},
+	{"id", "#", 34, widget.TableAlignRight, false},
+	{"url", "URL", 0, widget.TableAlignLeft, true}, // auto
+	{"client", "Client", 113, widget.TableAlignLeft, true},
+	{"method", "Method", 59, widget.TableAlignLeft, false},
+	{"status", "Status", 62, widget.TableAlignLeft, false},
+	{"time", "Time", 73, widget.TableAlignLeft, false},
+	{"duration", "Duration", 63, widget.TableAlignRight, false},
+	{"request", "Request", 58, widget.TableAlignRight, false},
+	{"size", "Response", 58, widget.TableAlignRight, false},
+	{"ssl", "SSL", 25, widget.TableAlignCenter, false},
+	{"edited", "Edited", 37, widget.TableAlignCenter, false},
+	{"tools", "Tools", 82, widget.TableAlignLeft, false},
+	{"comment", "Comment", 106, widget.TableAlignLeft, true},
 }
 
 // listColumns is the exact header order of the reference:
@@ -106,7 +103,7 @@ func listColumns() []widget.TableColumn {
 	for _, spec := range listColumnSpecs {
 		cols = append(cols, widget.TableColumn{
 			ColKey: spec.key, Title: spec.title,
-			Width: spec.refWidth + spec.padComp,
+			Width: spec.refWidth,
 			Align: spec.align, Ellipsis: spec.ellipsis, Sorter: true,
 		})
 	}
@@ -296,34 +293,18 @@ func (c *Controller) listStyler() widget.TableStyler {
 	}
 }
 
-// listFixedWidth is the sum of every fixed column, used by layout guards and
-// by tests that need a column's real hit target on a real frame.
-func listFixedWidth() float32 {
-	var total float32
-	for _, col := range listColumns() {
-		total += col.Width
-	}
-	return total
+// listAutoWidth and listColumnX read the library's resolved geometry
+// (ColumnBounds) instead of reconstructing its internal colWidths() here.
+// The auto URL column absorbs the inset compensation of every fixed column.
+func listAutoWidth(c *Controller) float32 {
+	return c.table.ColumnBounds(listURLColumn).Width
 }
 
-// listAutoWidth reconstructs Table.colWidths() for the URL column without
-// exposing the library's internal geometry.
-func listAutoWidth(tableWidth float32) float32 {
-	return tableWidth - listGutterW - listFixedWidth()
+func listColumnX(c *Controller, col int) float32 {
+	return c.table.ColumnBounds(col).X
 }
 
-// listColumnX returns the left edge of a column in window coordinates.
-func listColumnX(tableX, tableWidth float32, col int) float32 {
-	x := tableX + listGutterW
-	for i, c := range listColumns() {
-		if i == col {
-			return x
-		}
-		w := c.Width
-		if w <= 0 {
-			w = listAutoWidth(tableWidth)
-		}
-		x += w
-	}
-	return x
+func listColumnRight(c *Controller, col int) float32 {
+	b := c.table.ColumnBounds(col)
+	return b.X + b.Width
 }
