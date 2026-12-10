@@ -53,7 +53,7 @@ func TestThrottleFlagsAreDeclared(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"ThrottlePreset:   *throttlePreset", "ThrottleRate:     *throttleRate",
+		"ThrottlePreset:   throttlePresetValue", "ThrottleRate:     *throttleRate",
 		"capture.ParseThrottlePreset(name)", "p.SetThrottle(t)",
 	} {
 		if !strings.Contains(text, want) {

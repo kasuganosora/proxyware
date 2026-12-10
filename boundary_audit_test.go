@@ -118,6 +118,16 @@ func countUses(files []auditFile, name string, includeTests bool) int {
 	return n
 }
 
+// Standard-library interface implementations are called through the
+// interface (encoding/json sees json.Marshaler, not "MarshalJSON"), so a
+// single identifier occurrence is correct for them rather than dead API.
+var interfaceImplNames = map[string]bool{
+	"MarshalJSON": true, "UnmarshalJSON": true,
+	"MarshalText": true, "UnmarshalText": true,
+	"MarshalBinary": true, "UnmarshalBinary": true,
+	"Scan": true, "Value": true,
+}
+
 func TestKernelExportsHaveProductionConsumers(t *testing.T) {
 	files, _ := loadAuditFiles(t)
 	exports := make(map[string]bool)
@@ -131,6 +141,10 @@ func TestKernelExportsHaveProductionConsumers(t *testing.T) {
 	var orphans []string
 	internal, wired := 0, 0
 	for name := range exports {
+		if interfaceImplNames[name] {
+			wired++
+			continue
+		}
 		prod := countUses(files, name, false)
 		if prod <= 1 {
 			orphans = append(orphans, name)
@@ -173,6 +187,7 @@ var boundaryContract = []string{
 	"SetThrottle", "Throttle", "ThrottlePresets", "ParseThrottlePreset",
 	"ContentTypeLabel", "ProtocolLabel", "FilterRecords",
 	"SetTools", "Tools", "SetNoCaching", "NoCaching", "SetBlockCookies", "BlockCookies",
+	"Config", "ProxyConfig", "ApplyConfig", "ExportConfig", "ImportConfig",
 }
 
 func TestKernelBoundaryContractIsWiredAndTested(t *testing.T) {

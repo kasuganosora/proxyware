@@ -38,6 +38,8 @@ func main() {
 	replayCount := flag.Int("replay-count", 1, "配合 -replay：Advanced Repeat 发送次数（上限 100）")
 	replayInterval := flag.Int("replay-interval", 0, "配合 -replay：每次发送间隔，单位毫秒")
 	replayConcurrency := flag.Int("replay-concurrency", 1, "配合 -replay：同时在途的发送数（上限 16）")
+	importConfig := flag.String("import-config", "", "启动时加载配置集（规则/断点/解密范围/节流/工具）")
+	exportConfig := flag.String("export-config", "", "把当前配置集导出为 JSON 文件")
 	noCaching := flag.Bool("no-caching", false, "网络工具：移除条件请求与缓存头，强制不缓存")
 	blockCookies := flag.Bool("block-cookies", false, "网络工具：移除请求 Cookie 与响应 Set-Cookie")
 	throttlePreset := flag.String("throttle", "off", "网络节流预设：off/4g/3g/slow-3g/edge/56k")
@@ -79,6 +81,19 @@ func main() {
 	applySystem := flag.Bool("apply-system-proxy", false, "显式修改系统代理设置（需管理员权限）")
 	restoreSystem := flag.Bool("restore-system-proxy", false, "关闭先前设置的系统代理后退出")
 	flag.Parse()
+	// -throttle defaults to "off", which is not an explicit operator choice.
+	// Feeding a non-empty default into configureProxy would reset the
+	// throttle loaded from -import-config on every startup.
+	throttlePresetExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "throttle" {
+			throttlePresetExplicit = true
+		}
+	})
+	throttlePresetValue := ""
+	if throttlePresetExplicit {
+		throttlePresetValue = *throttlePreset
+	}
 
 	if *restoreSystem {
 		if err := capture.RestoreSystemProxy(); err != nil {
@@ -127,6 +142,15 @@ func main() {
 	}
 
 	proxy := capture.NewProxy(*addr, store)
+	// Import first so an explicit -rules / -throttle / -mitm flag overrides
+	// the preset instead of being silently replaced by it.
+	if *importConfig != "" {
+		if err := proxy.ImportConfig(*importConfig); err != nil {
+			fmt.Fprintf(os.Stderr, "加载配置集失败：%v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("已加载配置集 %s\n", *importConfig)
+	}
 	if err := configureProxy(proxy, proxyOptions{
 		InsecureUpstream: *insecureUpstream,
 		RulesFile:        *rulesFile,
@@ -139,7 +163,7 @@ func main() {
 		MITMBypass:       *mitmBypass,
 		NoCaching:        *noCaching,
 		BlockCookies:     *blockCookies,
-		ThrottlePreset:   *throttlePreset,
+		ThrottlePreset:   throttlePresetValue,
 		ThrottleLatency:  time.Duration(*throttleLatency) * time.Millisecond,
 		ThrottleRate:     *throttleRate,
 	}); err != nil {
@@ -151,6 +175,14 @@ func main() {
 		os.Exit(1)
 	}
 	defer proxy.Stop()
+
+	if *exportConfig != "" {
+		if err := proxy.ExportConfig(*exportConfig); err != nil {
+			fmt.Fprintf(os.Stderr, "导出配置集失败：%v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("已导出配置集 %s\n", *exportConfig)
+	}
 
 	sysCfg, err := capture.SystemProxyConfigFromAddr(proxy.ListenAddr())
 	if err != nil {
