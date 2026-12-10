@@ -50,6 +50,8 @@ github.com/kasuganosora/ui v0.3.9 h1:OT6Mr/dmxTZXk8Eqk3ffFE6Et6G2tqb+3TUTb1ij7uM
 github.com/kasuganosora/ui v0.3.9/go.mod h1:8a+46DG87qjiOlFlwH/NWG5GeSEy6OLLg7Iscv4s+K8=
 github.com/kasuganosora/ui v0.3.10 h1:94FKufkai2dh8e3VNv8s8r2gi0JpntcOUuZqrq6cNJ0=
 github.com/kasuganosora/ui v0.3.10/go.mod h1:8a+46DG87qjiOlFlwH/NWG5GeSEy6OLLg7Iscv4s+K8=
+github.com/kasuganosora/ui v0.3.11 h1:tpwPNWHFRmzrKBUCWQVOtUo1TXkiu2HBIQGlEfs33w0=
+github.com/kasuganosora/ui v0.3.11/go.mod h1:8a+46DG87qjiOlFlwH/NWG5GeSEy6OLLg7Iscv4s+K8=
 github.com/klauspost/cpuid/v2 v2.3.0 h1:S4CRMLnYUhGeDFDqkGriYKdfoFlDnMtqTiI/sFzhA9Y=
 github.com/klauspost/cpuid/v2 v2.3.0/go.mod h1:hqwkgyIinND0mEev00jJYCxPNVRVXFQeu1XKlok6oO0=
 github.com/leodido/go-urn v1.4.0 h1:WT9HwE9SGECu3lg4d/dIA+jxlljEa1/ffXKmRjqdmIQ=

@@ -342,8 +342,9 @@ func TestProxymanListTextFitsInsideReadingGutter(t *testing.T) {
 	}
 }
 
-// A real frame proves the gutter is actually empty space: no glyph may sit
-// within 6pt of a column divider on an unselected row.
+// A real frame proves the gutter is actually empty space on BOTH sides of a
+// divider: no glyph may sit within 6pt of it on an unselected row. The trailing
+// side is where tracked truncation used to push the URL ellipsis onto the line.
 func TestProxymanListReadingGutterIsVisibleOnRealFrame(t *testing.T) {
 	env := newTestEnv(t, 1280, 800)
 	defer env.close()
@@ -368,17 +369,77 @@ func TestProxymanListReadingGutterIsVisibleOnRealFrame(t *testing.T) {
 		cy := float64(b.Y + listHeaderH + float32(row)*listRowH + listRowH/2)
 		for ci, spec := range listColumnSpecs {
 			x0 := float64(listColumnX(b.X, b.Width, ci))
-			ink := 0
-			for dx := 1.0; dx < 6; dx += 0.5 {
-				for dy := -6.0; dy <= 6; dy += 1 {
-					if bright(x0+dx, cy+dy) {
-						ink++
+			x1 := float64(listColumnX(b.X, b.Width, ci+1))
+			for _, edge := range []struct {
+				name string
+				x    float64
+				dir  float64
+			}{{"leading", x0, 1}, {"trailing", x1, -1}} {
+				ink := 0
+				for dx := 1.0; dx < 6; dx += 0.5 {
+					for dy := -6.0; dy <= 6; dy += 1 {
+						if bright(edge.x+edge.dir*dx, cy+dy) {
+							ink++
+						}
 					}
 				}
-			}
-			if ink > 12 {
-				t.Errorf("row %d column %s: %d glyph pixels within 6pt of the divider", row, spec.title, ink)
+				if ink > 12 {
+					t.Errorf("row %d column %s %s gutter: %d glyph pixels within 6pt of the divider",
+						row, spec.title, edge.name, ink)
+				}
 			}
 		}
+	}
+}
+
+// The URL cell is the one column that truncates with a "…". UI-level tracking
+// accumulates per glyph at rasterization, so the ellipsis used to land on the
+// Client divider instead of inside the 8pt reading gutter. Inspect the real
+// glyph quads from a Metal-backed draw rather than guessing from label widths.
+func TestProxymanListTrackedEllipsisStaysInsideItsCell(t *testing.T) {
+	env := newTestEnv(t, 1280, 800)
+	defer env.close()
+	store := capture.NewStore()
+	proxy := capture.NewProxy("127.0.0.1:0", store)
+	c, root := newController(t, env.tree, env.cfg, store, proxy)
+	listFixture(t, c, store)
+	c.Layout(env.tree, root, 1280, 800)
+
+	buf := render.NewCommandBuffer()
+	c.table.Draw(buf)
+	b := c.table.Bounds()
+	x0 := listColumnX(b.X, b.Width, listURLColumn)
+	x1 := listColumnX(b.X, b.Width, listURLColumn+1)
+	right := x1 - listCellInset
+	top := b.Y + listHeaderH
+	glyphs, furthest := 0, float32(0)
+	for _, cmd := range buf.Commands() {
+		if cmd.Type != render.CmdText || cmd.Text == nil {
+			continue
+		}
+		// TextCmd.X is the cell's text origin, so this selects the URL column's
+		// own commands without borrowing glyphs from the neighbouring column.
+		if cmd.Text.X < x0 || cmd.Text.X >= x1 {
+			continue
+		}
+		for _, g := range cmd.Text.Glyphs {
+			if cy := g.Y + g.Height/2; cy < top || cy > b.Y+b.Height {
+				continue
+			}
+			glyphs++
+			if e := g.X + g.Width; e > furthest {
+				furthest = e
+			}
+			if e := g.X + g.Width; e > right+0.5 {
+				t.Errorf("URL glyph ends at %.1f, past the %.1f reading gutter", e, right)
+			}
+		}
+	}
+	if glyphs == 0 {
+		t.Fatal("no URL cell glyphs were drawn")
+	}
+	if furthest < right-12 {
+		t.Errorf("URL text stops at %.1f, %.1f short of the gutter: truncation did not happen",
+			furthest, right-furthest)
 	}
 }
