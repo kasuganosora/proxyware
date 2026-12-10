@@ -64,6 +64,7 @@ func TestCLIFilterUsesMetadataKeys(t *testing.T) {
 	records := []capture.Record{
 		{ID: 1, Method: "GET", Host: "api.example.com", Status: "200", Proto: "HTTP/1.1",
 			RespHeaders: []capture.Header{{Key: "Content-Type", Value: "application/json"}},
+			ReqHeaders:  []capture.Header{{Key: "Cookie", Value: "sid=abc"}},
 			Tags:        []string{"重点"}, Note: "排查"},
 		{ID: 2, Method: "GET", Host: "api.example.com", Status: "500", Proto: "HTTP/2.0",
 			MITM: true, Source: "replay", ReplayOf: 1, ClientAddr: "127.0.0.1:52001",
@@ -73,6 +74,7 @@ func TestCLIFilterUsesMetadataKeys(t *testing.T) {
 	for _, q := range []string{"type:json", "tag:重点", "note:排查", "protocol:h2",
 		"flag:mitm", "flag:replay", "flag:compose", "flag:error", "proto:http",
 		"client:127.0.0.1", "rule:map-api", "bp:response", "tool:cookie",
+		"header:content-type", "hdr:sid=abc", "cookie:sid=abc",
 		"client:127.0.0.1 rule:map-api tool:cookie"} {
 		if code := printFilteredSessions(records, q); code != 0 {
 			t.Errorf("CLI filter %q returned %d", q, code)

@@ -249,7 +249,31 @@ func (r *Record) FilterText() string {
 		r.ReplayLabel(), r.ProtocolLabel(), r.ContentTypeLabel(),
 		r.Note, strings.Join(r.Tags, " "), strings.Join(r.RuleHits, " "),
 		strings.Join(r.Tools, " "), r.Breakpoint, r.ClientAddr, pinnedLabel(r.Pinned),
+		headerText(r.ReqHeaders), headerText(r.RespHeaders),
 	}, " "))
+}
+
+// headerText renders headers as "Key: Value" lines. The same representation
+// is used by the free-text haystack and the header:/cookie: filter keys, so a
+// value visible in the inspector is always findable by typing it.
+func headerText(hs []Header) string {
+	parts := make([]string, 0, len(hs))
+	for _, h := range hs {
+		parts = append(parts, h.Key+": "+h.Value)
+	}
+	return strings.Join(parts, " ")
+}
+
+func cookieText(r *Record) string {
+	var out []string
+	for _, hs := range [][]Header{r.ReqHeaders, r.RespHeaders} {
+		for _, h := range hs {
+			if strings.EqualFold(h.Key, "Cookie") || strings.EqualFold(h.Key, "Set-Cookie") {
+				out = append(out, h.Key+": "+h.Value)
+			}
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 func pinnedLabel(pinned bool) string {

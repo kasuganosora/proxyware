@@ -34,6 +34,10 @@ type Filter struct {
 	Rule       string
 	Breakpoint string
 	Tool       string
+	// Header constrains "Key: Value" across both halves; Cookie narrows the
+	// search to Cookie / Set-Cookie only.
+	Header string
+	Cookie string
 
 	// Numeric range constraints. A zero bound means "no limit", which lets a
 	// plain query and the default slider positions stay inert. Duration is in
@@ -51,6 +55,7 @@ func (f Filter) IsStructured() bool {
 		f.Scheme != "" || f.Source != "" || f.ID > 0 || f.ContentType != "" ||
 		f.Protocol != "" || f.Tag != "" || f.Note != "" || f.Flag != "" ||
 		f.Client != "" || f.Rule != "" || f.Breakpoint != "" || f.Tool != "" ||
+		f.Header != "" || f.Cookie != "" ||
 		f.MinDuration > 0 || f.MaxDuration > 0 || f.MinSize > 0 || f.MaxSize > 0
 }
 
@@ -96,6 +101,10 @@ func ParseFilter(query string) Filter {
 			f.Breakpoint = value
 		case "tool":
 			f.Tool = value
+		case "header", "hdr":
+			f.Header = value
+		case "cookie", "set-cookie":
+			f.Cookie = value
 		case "tag":
 			f.Tag = value
 		case "note":
@@ -320,6 +329,13 @@ func (f Filter) Match(r *Record) bool {
 		return false
 	}
 	if f.Tool != "" && !filterListMatches(normaliseToolFilter(f.Tool), r.Tools) {
+		return false
+	}
+	if f.Header != "" && !strings.Contains(strings.ToLower(
+		headerText(r.ReqHeaders)+" "+headerText(r.RespHeaders)), f.Header) {
+		return false
+	}
+	if f.Cookie != "" && !strings.Contains(strings.ToLower(cookieText(r)), f.Cookie) {
 		return false
 	}
 	if f.Body != "" {

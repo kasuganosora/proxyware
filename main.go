@@ -61,7 +61,7 @@ func main() {
 	importHAR := flag.String("import-har", "", "启动时导入 HAR 1.2 文件")
 	reportCSV := flag.String("report-csv", "", "配合 -check：导出 CSV 会话表")
 	reportMD := flag.String("report-md", "", "配合 -check：导出 Markdown 抓包报告")
-	checkFilter := flag.String("filter", "", "配合 -check：按结构化查询筛选会话（如 status:4 host:api type:json protocol:h2 tag:重点 flag:mitm/compose client:127 rule:map bp:request tool:cookie）")
+	checkFilter := flag.String("filter", "", "配合 -check：按结构化查询筛选会话（如 status:4 host:api type:json protocol:h2 tag:重点 flag:mitm/compose client:127 rule:map bp:request tool:cookie header:x-trace cookie:sid）")
 	checkDiff := flag.String("diff", "", "配合 -check：打印两个会话 #ID 的结构化差异（如 1,2）")
 	checkDelete := flag.String("delete-matching", "", "配合 -check：按结构化查询删除会话")
 	checkFlush := flag.Bool("flush-autosave", false, "配合 -check：立即写出自动保存快照")
