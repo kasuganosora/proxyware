@@ -563,7 +563,12 @@ func printProxyStatus(p *capture.Proxy) {
 	}
 	// The probe only checks TCP reachability; say so explicitly so a
 	// reachable-but-misconfigured chain is not read as fully verified.
-	fmt.Printf("上游链路：%s · %s（TCP 探测）\n", upstream, s.UpstreamState)
+	// A direct chain has nothing to probe, so avoid printing "直连 · 直连".
+	if s.Upstream.Enabled && s.Upstream.URL != "" {
+		fmt.Printf("上游链路：%s · %s（TCP 探测）\n", upstream, s.UpstreamState)
+	} else {
+		fmt.Printf("上游链路：%s\n", upstream)
+	}
 	if s.UpstreamError != "" {
 		fmt.Printf("上游异常：%s\n", s.UpstreamError)
 	}

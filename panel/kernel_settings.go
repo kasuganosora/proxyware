@@ -37,6 +37,16 @@ type upstreamDoc struct {
 	Bypass  []string `json:"bypass"`
 }
 
+// editorStrings keeps empty lists editable. A nil slice marshals as `null`,
+// which reads as "this field is disabled" in a JSON form and makes the user
+// guess whether to type a string or an array.
+func editorStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
 const (
 	mitmHostsHint = `{"allow":["*.example.com"],"bypass":["bank.*"]}`
 	annotateHint  = `{"note":"重点排查","tags":["重点","retry"]} · 作用于当前选中会话`
@@ -56,7 +66,7 @@ func (c *Controller) openKernelEditor(mode string) {
 	switch mode {
 	case "mitm-hosts":
 		allow, bypass := c.proxy.MITMHosts()
-		doc = mitmHostsDoc{Allow: allow, Bypass: bypass}
+		doc = mitmHostsDoc{Allow: editorStrings(allow), Bypass: editorStrings(bypass)}
 		// ~242px usable at 2x DPI; the old caption needed 279px and was
 		// clipped mid-word in the real frame.
 		e.kernelEditorInfo.SetText("解密范围 · 支持通配符")
@@ -68,7 +78,7 @@ func (c *Controller) openKernelEditor(mode string) {
 		e.kernelEditorInfo.SetText(configHint)
 	case "upstream":
 		up := c.proxy.Upstream()
-		doc = upstreamDoc{Enabled: up.Enabled, URL: up.URL, Bypass: up.Bypass}
+		doc = upstreamDoc{Enabled: up.Enabled, URL: up.URL, Bypass: editorStrings(up.Bypass)}
 		e.kernelEditorInfo.SetText("上游代理 · 支持 http/socks5")
 	case "annotate":
 		r, ok := c.store.Get(c.selectedID())
@@ -76,7 +86,7 @@ func (c *Controller) openKernelEditor(mode string) {
 			c.postMessage("请先选中一条会话再编辑备注")
 			return
 		}
-		doc = annotationDoc{Note: r.Note, Tags: r.Tags}
+		doc = annotationDoc{Note: r.Note, Tags: editorStrings(r.Tags)}
 		e.kernelEditorInfo.SetText(fmt.Sprintf("备注 / 标签 JSON · #%d", r.ID))
 	default:
 		return
@@ -280,7 +290,10 @@ func (c *Controller) updateProxyStatusText() {
 	// Listener state and address already occupy the toolbar and the bottom
 	// status line; this row adds the chain's live state. It has a ~242pt
 	// budget at 2x DPI, so avoid repeating them a third time.
-	text := fmt.Sprintf("上游 %s · 绕 %d", chain, len(s.Upstream.Bypass))
+	text := "上游 " + chain
+	if n := len(s.Upstream.Bypass); n > 0 {
+		text += fmt.Sprintf(" · 绕 %d", n)
+	}
 	if s.ServeError != "" {
 		text = "已断开 · " + text
 	}

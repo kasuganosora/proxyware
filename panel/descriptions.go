@@ -2,6 +2,9 @@ package panel
 
 import (
 	"fmt"
+	"strings"
+
+	"proxyware/capture"
 
 	"github.com/kasuganosora/ui/widget"
 )
@@ -31,21 +34,46 @@ func (c *Controller) syncDescriptions() {
 		return
 	}
 	r := &c.records[c.selected]
-	key := fmt.Sprintf("%d|%s|%s|%s|%v|%d|%d|%s|%s", r.ID, c.view, c.mode,
-		r.Status, r.Duration, r.RespSize, r.ReqSize, r.Host, timingKey(r))
+	d := c.frame.desc
+	// Descriptions.Draw reserves 40% of each column for the label and
+	// SpaceSM*2 for padding. Derive the value budget from the real bounds so
+	// a host:port is clipped once at the right pixel, not twice (once by
+	// shorten and again by the renderer). The width belongs in the cache key:
+	// resizing must refit the values.
+	b := d.Bounds()
+	valueW := float32(0)
+	if b.Width > 0 && d.Columns() > 0 {
+		colW := b.Width / float32(d.Columns())
+		valueW = colW - colW*0.4 - c.cfg.SpaceSM*2
+	}
+	key := fmt.Sprintf("%d|%s|%s|%s|%v|%d|%d|%s|%s|%.0f", r.ID, c.view, c.mode,
+		r.Status, r.Duration, r.RespSize, r.ReqSize, r.Host, timingKey(r), valueW)
 	if key == c.descKey {
 		return
 	}
 	c.descKey = key
-	d := c.frame.desc
 	d.ClearItems()
 	add := func(label, value string) {
-		d.AddItem(widget.DescriptionItem{Label: label, Value: value})
+		d.AddItem(widget.DescriptionItem{Label: label, Value: c.fitText(value, valueW, c.cfg.FontSizeSm)})
 	}
 	add("会话", fmt.Sprintf("#%d", r.ID))
-	add("方法", shorten(r.Method, 8))
-	add("状态", shorten(r.StatusLabel(), 10))
-	add("主机", shorten(r.Host, 16))
-	add("耗时", shorten(r.DurationLabel(), 9))
-	add("大小", shorten(r.SizeLabel(), 9))
+	add("方法", r.Method)
+	add("状态", shortStatusLabel(r))
+	add("主机", r.Host)
+	add("耗时", r.DurationLabel())
+	add("大小", r.SizeLabel())
+}
+
+// shortStatusLabel keeps the reason when it fits the value column and falls
+// back to the bare status code otherwise. shorten(...,10) rendered
+// "404 Not F…" — an ellipsis in a two-column summary reads as a bug even
+// though the full reason is one line above in the inspector header.
+func shortStatusLabel(r *capture.Record) string {
+	label := r.StatusLabel()
+	if i := strings.IndexByte(label, ' '); i > 0 {
+		if len([]rune(label[i+1:])) > 10 {
+			return label[:i]
+		}
+	}
+	return label
 }

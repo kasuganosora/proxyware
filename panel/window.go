@@ -1736,8 +1736,11 @@ func (c *Controller) loadSpooledBody(id int) error {
 func (c *Controller) detailKey() string {
 	// Include the view and the snapshot size even without a selection:
 	// aggregate views (stats/hosts) must refresh when traffic changes.
-	base := fmt.Sprintf("%s|%s|%d|%d|%d", c.view, c.mode,
-		len(c.records), len(c.visible), c.store.Len())
+	// The two header lines are clipped to a measured pixel budget, so the
+	// available width must participate in the cache key: refresh() can run
+	// before the first Layout (no bounds yet), and a resize changes them.
+	base := fmt.Sprintf("%s|%s|%d|%d|%d|%.0f", c.view, c.mode,
+		len(c.records), len(c.visible), c.store.Len(), c.metricsText.Bounds().Width)
 	// The replay header summarises the editable form, so its key must include
 	// the form values — otherwise typing a new URL or body leaves a stale
 	// summary until the next capture happens.
@@ -1844,8 +1847,8 @@ func (c *Controller) updateDetail() {
 	if r.Tunnel {
 		target = ""
 	}
-	c.metaText.SetText(fmt.Sprintf("#%d  %s %s",
-		r.ID, r.Method, shorten(target, 34)))
+	c.metaText.SetText(c.fitText(fmt.Sprintf("#%d  %s %s",
+		r.ID, r.Method, target), c.metaText.Bounds().Width, 12))
 	c.metaText.SetColor(statusColor(r))
 	request := c.mode == "request"
 	metrics := []string{r.Host, r.StatusLabel(), r.SizeLabel(), r.DurationLabel()}
@@ -1881,7 +1884,11 @@ func (c *Controller) updateDetail() {
 			metrics = append(metrics, "JSON")
 		}
 	}
-	c.metricsText.SetText(strings.Join(metrics, "  ·  "))
+	// The header row is one narrow line. Fit whole fields to the measured
+	// width instead of letting the renderer cut the tail off mid-field (the
+	// duration was lost on long host:port values).
+	c.metricsText.SetText(c.fitFields(metrics, "  ·  ",
+		c.metricsText.Bounds().Width, 12))
 
 	var bodyText string
 	if request {
@@ -2008,4 +2015,63 @@ func shorten(s string, max int) string {
 		return s
 	}
 	return string(r[:max-1]) + "…"
+}
+
+// fitFields joins fields in priority order, dropping whole trailing fields
+// until the line fits. Clipping a joined string by pixels leaves a dangling
+// separator ("98 B  ·  …"); whole fields read as an intentional summary.
+func (c *Controller) fitFields(parts []string, sep string, maxW, size float32) string {
+	for n := len(parts); n > 1; n-- {
+		s := strings.Join(parts[:n], sep)
+		if c.textWidth(s, size) <= maxW {
+			return s
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return c.fitText(parts[0], maxW, size)
+}
+
+// textWidth mirrors what the real frame draws: MeasureText plus the
+// size-specific tracking emitText applies per glyph. A rune-count budget
+// (shorten) cannot know whether "www." or a CJK glyph is wide, so fixed
+// limits still handed the renderer strings it had to truncate again.
+func (c *Controller) textWidth(s string, size float32) float32 {
+	if c.cfg == nil || c.cfg.TextRenderer == nil || s == "" {
+		return 0
+	}
+	w := c.cfg.TextRenderer.MeasureText(s, size)
+	if n := len([]rune(s)); n > 1 {
+		w += c.cfg.Tracking(size) * float32(n-1)
+	}
+	return w
+}
+
+// fitText clips to a measured pixel budget, appending one ellipsis at the
+// exact boundary. Widgets whose bounds are not known yet (or headless trees
+// without a TextRenderer) return the original string unchanged.
+func (c *Controller) fitText(s string, maxW, size float32) string {
+	if maxW <= 0 || c.cfg == nil || c.cfg.TextRenderer == nil {
+		return s
+	}
+	if c.textWidth(s, size) <= maxW {
+		return s
+	}
+	const dots = "…"
+	avail := maxW - c.textWidth(dots, size)
+	if avail <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	lo, hi := 0, len(r)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if c.textWidth(string(r[:mid]), size) <= avail {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return string(r[:lo]) + dots
 }
