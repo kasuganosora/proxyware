@@ -144,10 +144,26 @@ func writeExported(path string, out []exportedSession) error {
 // ExportJSON writes every captured session to path as indented JSON. It runs
 // on a snapshot, so export cannot observe a half-written record.
 func (s *Store) ExportJSON(path string) (int, error) {
+	return s.ExportJSONIDs(path, nil)
+}
+
+// ExportJSONIDs writes the same round-trippable document as ExportJSON but
+// restricted to a set of stable session IDs. Like ExportCurl, an empty ids
+// slice means "everything"; unlike ExportCurl it keeps tunnels and their
+// bodies, so a selected export can be imported back without losing data.
+func (s *Store) ExportJSONIDs(path string, ids []int) (int, error) {
 	records := s.Snapshot()
+	want := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
 	out := make([]exportedSession, 0, len(records))
 	for i := range records {
-		out = append(out, toExported(&records[i]))
+		r := &records[i]
+		if r.Status == "..." || (len(want) > 0 && !want[r.ID]) {
+			continue
+		}
+		out = append(out, toExported(r))
 	}
 	if err := writeExported(path, out); err != nil {
 		return 0, err

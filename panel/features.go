@@ -3,6 +3,7 @@ package panel
 import (
 	"fmt"
 	"math"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -782,14 +783,36 @@ func (c *Controller) exportSelected() {
 		return
 	}
 	path := c.curlFile
+	jsonPath := selectedJSONPath(path)
 	go func() {
 		n, err := c.store.ExportCurl(path, ids)
 		if err != nil {
 			c.postMessage("导出失败：" + err.Error())
 			return
 		}
-		c.postMessage(fmt.Sprintf("已导出 %d 条选中会话到 %s", n, path))
+		// Proxyman's "Export selected sessions" produces a re-importable
+		// session document too; a shell script alone cannot be loaded back.
+		m, err := c.store.ExportJSONIDs(jsonPath, ids)
+		if err != nil {
+			c.postMessage("导出会话 JSON 失败：" + err.Error())
+			return
+		}
+		if m != n {
+			c.postMessage(fmt.Sprintf("cURL 与 JSON 导出条数不一致：%d / %d", n, m))
+			return
+		}
+		c.postMessage(fmt.Sprintf("已导出 %d 条选中会话到 %s（含 %s）", n, path, jsonPath))
 	}()
+}
+
+// selectedJSONPath derives the sidecar from the cURL path so the two exports
+// stay next to each other and one SetCurlFile call redirects both.
+func selectedJSONPath(path string) string {
+	base := strings.TrimSuffix(path, filepath.Ext(path))
+	if base == "" {
+		base = path
+	}
+	return base + "-sessions.json"
 }
 
 // --- sorting --------------------------------------------------------------
