@@ -283,26 +283,19 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.title.SetFontSize(16)
 	c.title.SetColor(textMain)
 	c.stateText = widget.NewText(tree, "", cfg)
-	c.stateText.SetFontSize(12)
 	c.stateText.SetColor(greenClr)
 	c.statusText = widget.NewText(tree, "", cfg)
-	c.statusText.SetFontSize(12)
 	c.statusText.SetColor(textMuted)
 	c.metaText = widget.NewText(tree, "", cfg)
-	c.metaText.SetFontSize(12)
 	c.metaText.SetColor(textMain)
 	c.metricsText = widget.NewText(tree, "", cfg)
-	c.metricsText.SetFontSize(12)
 	c.metricsText.SetColor(textMuted)
 	c.hintText = widget.NewText(tree, "", cfg)
-	c.hintText.SetFontSize(12)
 	c.hintText.SetColor(textMuted)
 
 	c.sidebarTitle = widget.NewText(tree, "Favorites", cfg)
-	c.sidebarTitle.SetFontSize(12)
 	c.sidebarTitle.SetColor(textMain)
 	c.sidebarSaved = widget.NewText(tree, "Saved", cfg)
-	c.sidebarSaved.SetFontSize(12)
 	c.sidebarSaved.SetColor(textMuted)
 	// Favorites rows are Proxyman-style source-list items: text-only,
 	// left-aligned, 24pt tall. Bounded push buttons with 16pt label insets
@@ -322,10 +315,8 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	c.sidebarPin.OnClick(func() { c.setQuery("is:pinned") })
 	c.sidebarDomains.OnClick(func() { c.setView("hosts") })
 	c.reqTabsText = widget.NewText(tree, "Header   Query   Body   Raw   Summary   +", cfg)
-	c.reqTabsText.SetFontSize(12)
 	c.reqTabsText.SetColor(textMuted)
 	c.respTabsText = widget.NewText(tree, "Header   Body   Raw   Treeview   +", cfg)
-	c.respTabsText.SetFontSize(12)
 	c.respTabsText.SetColor(textMuted)
 
 	c.toggleBtn = widget.NewButton(tree, "暂停抓包", cfg)
@@ -452,6 +443,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 	// feature widgets, so a long sidebar label cannot silently clip.
 	c.ex.all = append(c.ex.all, c.sidebarTitle, c.sidebarSaved,
 		c.sidebarAll, c.sidebarPin, c.sidebarDomains, c.reqTabsText, c.respTabsText)
+	c.applyChromeTypography()
 	c.wire()
 	c.updateTabs()
 	c.refresh()
@@ -1306,17 +1298,18 @@ func (c *Controller) place(w, h float32) {
 	c.clipHint()
 
 	// Favorites sidebar, spanning the whole body like Proxyman's source
-	// list: 8pt content inset, 20pt section captions and a 24pt row on a
-	// 28pt (24 + 4) rhythm. The old 26pt buttons on a 32pt rhythm had
-	// three different margins (12/10/6) and read as a form, not a list.
+	// list: 12pt content inset, 20pt section captions and a 24pt row on a
+	// 28pt (24 + 4) rhythm. The button bounds reach the panel edges so a
+	// hover highlight spans the list; SetLabelInset(chromeInset) puts their
+	// captions on exactly the same x as the two Text captions above.
 	const sideStep = ctlRegular + space1
-	sideX, sideW := space2, m.sidebarW-2*space2
-	c.set(c.sidebarTitle, sideX, bodyTop+space2, sideW, ctlSmall)
-	c.set(c.sidebarSaved, sideX, bodyTop+space2+ctlSmall+space2, sideW, ctlSmall)
-	sideRow0 := bodyTop + space2 + 2*ctlSmall + space2 + space2
-	c.set(c.sidebarAll, sideX, sideRow0, sideW, ctlRegular)
-	c.set(c.sidebarPin, sideX, sideRow0+sideStep, sideW, ctlRegular)
-	c.set(c.sidebarDomains, sideX, sideRow0+2*sideStep, sideW, ctlRegular)
+	sideX, sideW := chromeInset, m.sidebarW-2*chromeInset
+	c.set(c.sidebarTitle, sideX, bodyTop+space3, sideW, ctlSmall)
+	c.set(c.sidebarSaved, sideX, bodyTop+space3+ctlSmall+space2, sideW, ctlSmall)
+	sideRow0 := bodyTop + space3 + 2*ctlSmall + space2 + space2
+	for i, b := range []*widget.Button{c.sidebarAll, c.sidebarPin, c.sidebarDomains} {
+		c.set(b, 0, sideRow0+float32(i)*sideStep, m.sidebarW, ctlRegular)
+	}
 
 	c.set(c.statusText, 12, statusTop+4, w-24, statusH-8)
 
@@ -1326,19 +1319,20 @@ func (c *Controller) place(w, h float32) {
 	if split {
 		// Tabs draws its active underline 2pt above the strip bottom, so the
 		// pane labels start 4pt lower to keep the blue rule off their caps.
-		// 8pt inset keeps both rounded tab buttons off the vertical pane
-		// divider and off the left edge of the main column.
-		// One 4pt gap between the three bands of the header, on the same
-		// rhythm as the 4pt spacing scale. Previously the 24pt tab band,
-		// two 20pt captions and the inspector were offset by 4/30/52/72,
-		// i.e. 2pt then 2pt then 0pt of air.
-		const inset = space2
+		// 12pt inset keeps both rounded tab buttons off the vertical pane
+		// divider and off the left edge of the main column; the hint rows
+		// end 12pt before the right divider too, instead of running right up
+		// to it. One 4pt gap between the three bands of the header, on the
+		// same rhythm as the 4pt spacing scale.
+		const inset = chromeInset
 		c.set(c.respTab, respX+inset, detailY+space1, 104, ctlRegular)
-		c.set(c.respTabsText, respX+inset+104+space2, detailY+space1+2, paneW-120, ctlSmall)
+		c.set(c.respTabsText, respX+inset+104+space3, detailY+space1+2,
+			paneW-inset-104-space3-inset, ctlSmall)
 		c.set(c.metaText, respX+inset, detailY+space6+space2, paneW-2*inset, ctlSmall)
 		c.set(c.metricsText, respX+inset, detailY+space8+ctlSmall+space1, paneW-2*inset, ctlSmall)
 		c.set(c.reqTab, dx+inset, detailY+space1, 92, ctlRegular)
-		c.set(c.reqTabsText, dx+inset+92+space2, detailY+space1+2, paneW-108, ctlSmall)
+		c.set(c.reqTabsText, dx+inset+92+space3, detailY+space1+2,
+			paneW-inset-92-space3-inset, ctlSmall)
 		c.fitTabsHints()
 	} else {
 		for _, wgt := range []widget.Widget{c.reqTab, c.respTab,
@@ -1356,9 +1350,10 @@ func (c *Controller) place(w, h float32) {
 	inspectorX, inspectorW := dx, dw
 	inspectorY := detailY
 	if split {
-		// 8pt of pane inset plus PlainTextView's own 8pt text pad gives
-		// the 16pt content margin the macOS layout guidelines ask for.
-		inspectorX, inspectorW = respX+space2, paneW-2*space2
+		// 12pt of pane inset plus PlainTextView's own 8pt text pad gives
+		// a 20pt content margin; the old 8 + 8 left body text visually
+		// glued to the pane divider.
+		inspectorX, inspectorW = respX+chromeInset, paneW-2*chromeInset
 		inspectorY = detailY + paneHeaderH
 	}
 	contentH := detailY + detailH - inspectorY - descH
@@ -1398,8 +1393,8 @@ func (c *Controller) place(w, h float32) {
 	}
 	if c.frame != nil && c.frame.reqDesc != nil {
 		if split {
-			c.set(c.frame.reqDesc, dx+space2, detailY+ctlRegular+space2,
-				paneW-2*space2, detailH-ctlRegular-space2)
+			c.set(c.frame.reqDesc, dx+chromeInset, detailY+ctlRegular+chromeInset,
+				paneW-2*chromeInset, detailH-ctlRegular-chromeInset)
 		} else {
 			c.set(c.frame.reqDesc, 0, 0, 0, 0)
 		}
@@ -1992,7 +1987,7 @@ func (c *Controller) updateDetail() {
 		target = ""
 	}
 	c.metaText.SetText(c.fitText(fmt.Sprintf("#%d  %s %s",
-		r.ID, r.Method, target), c.metaText.Bounds().Width, 12))
+		r.ID, r.Method, target), c.metaText.Bounds().Width, c.metaText.FontSize()))
 	c.metaText.SetColor(statusColor(r))
 	request := c.mode == "request"
 	metrics := []string{r.Host, r.StatusLabel(), r.SizeLabel(), r.DurationLabel()}

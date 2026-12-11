@@ -83,7 +83,7 @@ func TestRuleEditorRealFrame(t *testing.T) {
 	// was clipped mid-word in the real frame.
 	if env.cfg.TextRenderer != nil {
 		info := env.tree.Get(c.ex.ruleEditorInfo.ElementID()).Layout().Bounds
-		want := env.cfg.TextRenderer.MeasureText(c.ex.ruleEditorInfo.Text(), 12)
+		want := env.cfg.TextRenderer.MeasureText(c.ex.ruleEditorInfo.Text(), c.ex.ruleEditorInfo.FontSize())
 		if want > info.Width/2 {
 			t.Errorf("rule editor hint needs %.0fpx but only %.0fpx is usable", want, info.Width/2)
 		}

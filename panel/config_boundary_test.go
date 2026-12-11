@@ -204,7 +204,7 @@ func TestConfigEditorRealFrame(t *testing.T) {
 		t.Fatalf("config caption has no viewport: %+v", info)
 	}
 	if env.cfg.TextRenderer != nil {
-		want := env.cfg.TextRenderer.MeasureText(c.ex.kernelEditorInfo.Text(), 12)
+		want := env.cfg.TextRenderer.MeasureText(c.ex.kernelEditorInfo.Text(), c.ex.kernelEditorInfo.FontSize())
 		if want > info.Width/2 {
 			t.Errorf("config caption needs %.0fpx but only %.0fpx is usable", want, info.Width/2)
 		}

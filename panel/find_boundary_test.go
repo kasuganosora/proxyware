@@ -197,14 +197,14 @@ func TestFindBarRealFrame(t *testing.T) {
 	}
 	if env.cfg.TextRenderer != nil {
 		b := env.tree.Get(c.ex.findInfo.ElementID()).Layout().Bounds
-		if want := env.cfg.TextRenderer.MeasureText(c.ex.findInfo.Text(), 12); want > b.Width {
+		if want := env.cfg.TextRenderer.MeasureText(c.ex.findInfo.Text(), c.ex.findInfo.FontSize()); want > b.Width {
 			t.Errorf("find status needs %.0fpt but has %.0fpt", want, b.Width)
 		}
 		// Button.draw uses maxW = bounds.Width - SpaceSM*2 for its label;
 		// bounds assertions alone cannot see the ellipsis that follows.
 		for _, btn := range []*widget.Button{c.ex.findNext, c.ex.findPrev, c.ex.findClear} {
 			bb := env.tree.Get(btn.ElementID()).Layout().Bounds
-			want := env.cfg.TextRenderer.MeasureText(btn.Content(), env.cfg.FontSize) + env.cfg.SpaceSM*2
+			want := env.cfg.TextRenderer.MeasureText(btn.Content(), btn.FontSize()) + btn.LabelInset()*2
 			if want > bb.Width {
 				t.Errorf("%q needs %.0fpt but has %.0fpt", btn.Content(), want, bb.Width)
 			}

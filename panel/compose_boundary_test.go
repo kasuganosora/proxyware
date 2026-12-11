@@ -65,9 +65,10 @@ func TestNewRequestButtonLayoutInRealFrame(t *testing.T) {
 		t.Errorf("new button overflows the detail column: %+v", btn)
 	}
 	if env.cfg.TextRenderer != nil {
-		// Button.draw uses maxW = bounds.Width - SpaceSM*2.
-		if want := env.cfg.TextRenderer.MeasureText("新建", env.cfg.FontSize) +
-			env.cfg.SpaceSM*2; want > btn.Width {
+		// Button.draw uses maxW = bounds.Width - LabelInset()*2.
+		nb := c.rpNew
+		if want := env.cfg.TextRenderer.MeasureText("新建", nb.FontSize()) +
+			nb.LabelInset()*2; want > btn.Width {
 			t.Errorf("new button label needs %.0fpt but has %.0fpt", want, btn.Width)
 		}
 	}

@@ -190,7 +190,7 @@ func TestAllViewsFitTextAndButtonLabels(t *testing.T) {
 						view, want, b.Width, v.Text())
 				}
 			case *widget.Button:
-				want := measureText(t, env, v.Content(), env.cfg.FontSize) + env.cfg.SpaceSM*2
+				want := measureText(t, env, v.Content(), v.FontSize()) + v.LabelInset()*2
 				if want > b.Width {
 					t.Errorf("%s: button %q needs %.0fpt but has %.0fpt",
 						view, v.Content(), want, b.Width)
@@ -216,7 +216,7 @@ func TestInspectorHeaderKeepsWholeFields(t *testing.T) {
 	if !strings.Contains(got, "secure.example.com:8443") || !strings.Contains(got, "401 Unauthorized") {
 		t.Errorf("header dropped its most useful fields: %q", got)
 	}
-	if want := drawnTextWidth(t, env, got, 12); want > c.metricsText.Bounds().Width {
+	if want := drawnTextWidth(t, env, got, c.metricsText.FontSize()); want > c.metricsText.Bounds().Width {
 		t.Errorf("header needs %.0fpt but has %.0fpt: %q",
 			want, c.metricsText.Bounds().Width, got)
 	}

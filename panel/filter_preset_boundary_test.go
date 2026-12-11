@@ -102,8 +102,8 @@ func TestFilterPresetButtonLayoutInRealFrame(t *testing.T) {
 		t.Errorf("preset button escapes the fifth row / inspector: %+v", btn)
 	}
 	if env.cfg.TextRenderer != nil {
-		if want := env.cfg.TextRenderer.MeasureText(c.ex.filterPresetBtn.Content(), env.cfg.FontSize) +
-			env.cfg.SpaceSM*2; want > btn.Width {
+		if want := env.cfg.TextRenderer.MeasureText(c.ex.filterPresetBtn.Content(), c.ex.filterPresetBtn.FontSize()) +
+			c.ex.filterPresetBtn.LabelInset()*2; want > btn.Width {
 			t.Errorf("preset label needs %.0fpt but has %.0fpt", want, btn.Width)
 		}
 	}

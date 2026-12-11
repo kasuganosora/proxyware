@@ -188,7 +188,7 @@ func TestWaterfallRealFrame(t *testing.T) {
 
 	var tabsWidth float32
 	for _, tab := range c.ex.viewTabs.List() {
-		tabsWidth += env.cfg.TextRenderer.MeasureText(tab.Label, env.cfg.FontSize) + c.ex.viewTabs.TabPadding()*2
+		tabsWidth += env.cfg.TextRenderer.MeasureText(tab.Label, c.ex.viewTabs.FontSize()) + c.ex.viewTabs.TabPadding()*2
 	}
 	if b := env.tree.Get(c.ex.viewTabs.ElementID()).Layout().Bounds; tabsWidth > b.Width {
 		t.Fatalf("%d tabs need %.0fpt, only %.0fpt available", len(c.ex.viewTabs.List()), tabsWidth, b.Width)
@@ -202,7 +202,7 @@ func TestWaterfallRealFrame(t *testing.T) {
 	}
 	info := env.tree.Get(c.ex.waterfallInfo.ElementID()).Layout().Bounds
 	if env.cfg.TextRenderer != nil {
-		if want := env.cfg.TextRenderer.MeasureText(c.ex.waterfallInfo.Text(), 12); want > info.Width {
+		if want := env.cfg.TextRenderer.MeasureText(c.ex.waterfallInfo.Text(), c.ex.waterfallInfo.FontSize()); want > info.Width {
 			t.Errorf("waterfall caption needs %.0fpt but has %.0fpt", want, info.Width)
 		}
 		// Rune count is not width: a full bar of █ is much wider than the

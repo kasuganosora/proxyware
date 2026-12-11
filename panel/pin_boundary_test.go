@@ -84,8 +84,8 @@ func TestPinButtonsLayoutInRealFrame(t *testing.T) {
 			t.Errorf("%q overflows the detail column: %+v", btn.Content(), b)
 		}
 		if env.cfg.TextRenderer != nil {
-			if want := env.cfg.TextRenderer.MeasureText(btn.Content(), env.cfg.FontSize) +
-				env.cfg.SpaceSM*2; want > b.Width {
+			if want := env.cfg.TextRenderer.MeasureText(btn.Content(), btn.FontSize()) +
+				btn.LabelInset()*2; want > b.Width {
 				t.Errorf("%q needs %.0fpt but has %.0fpt", btn.Content(), want, b.Width)
 			}
 		}

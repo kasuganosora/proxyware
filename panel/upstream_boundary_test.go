@@ -134,13 +134,13 @@ func TestUpstreamRowRealFrame(t *testing.T) {
 			status, m.formY+m.formH)
 	}
 	if env.cfg.TextRenderer != nil {
-		want := env.cfg.TextRenderer.MeasureText(c.ex.proxyStateText.Text(), 12)
+		want := env.cfg.TextRenderer.MeasureText(c.ex.proxyStateText.Text(), c.ex.proxyStateText.FontSize())
 		if want > status.Width/2 {
 			t.Errorf("status row needs %.0fpx but only %.0fpx is usable: %q",
 				want, status.Width/2, c.ex.proxyStateText.Text())
 		}
 		bottom := env.tree.Get(c.statusText.ElementID()).Layout().Bounds
-		if want := env.cfg.TextRenderer.MeasureText(c.statusText.Text(), 12); want > bottom.Width/2 {
+		if want := env.cfg.TextRenderer.MeasureText(c.statusText.Text(), c.statusText.FontSize()); want > bottom.Width/2 {
 			t.Errorf("bottom status needs %.0fpx but only %.0fpx is usable: %q",
 				want, bottom.Width/2, c.statusText.Text())
 		}

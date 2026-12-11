@@ -159,7 +159,8 @@ func (c *Controller) initExtras(parent appendable) {
 		{Value: "code", Label: "代码"},
 		{Value: "waterfall", Label: "时序"},
 	}, cfg)
-	e.viewTabs.SetTabPadding(5.5)
+	// Font size and tab padding come from applyChromeTypography(), the one
+	// place that owns the dense-chrome caption scale.
 	e.viewTabs.OnChange(func(v string) { c.setView(v) })
 
 	e.ctxMenu = widget.NewContextMenu(tree, cfg)
@@ -971,7 +972,7 @@ func (c *Controller) viewTabsNeed() float32 {
 	}
 	var need float32
 	for _, tab := range c.ex.viewTabs.List() {
-		need += c.cfg.TextRenderer.MeasureText(tab.Label, c.cfg.FontSize) + c.ex.viewTabs.TabPadding()*2
+		need += c.cfg.TextRenderer.MeasureText(tab.Label, c.ex.viewTabs.FontSize()) + c.ex.viewTabs.TabPadding()*2
 	}
 	return need
 }

@@ -49,7 +49,7 @@ func TestMITMScopeCaptionFitsInRealFrame(t *testing.T) {
 		t.Fatalf("caption has no viewport: %+v", info)
 	}
 	if env.cfg.TextRenderer != nil {
-		if want := env.cfg.TextRenderer.MeasureText(c.ex.kernelEditorInfo.Text(), 12); want > info.Width/2 {
+		if want := env.cfg.TextRenderer.MeasureText(c.ex.kernelEditorInfo.Text(), c.ex.kernelEditorInfo.FontSize()); want > info.Width/2 {
 			t.Errorf("caption needs %.0fpx but only %.0fpx is usable", want, info.Width/2)
 		}
 	}

@@ -96,7 +96,7 @@ func TestChromeBoundariesAcrossSizes(t *testing.T) {
 							}
 						}
 					case *widget.Button:
-						need := measureText(t, env, v.Content(), env.cfg.FontSize) + env.cfg.SpaceSM*2
+						need := measureText(t, env, v.Content(), v.FontSize()) + v.LabelInset()*2
 						if need > b.Width+0.5 {
 							t.Errorf("CLIP-BTN %s %.0f>%.0f %q", view, need, b.Width, v.Content())
 						}
@@ -110,7 +110,7 @@ func TestChromeBoundariesAcrossSizes(t *testing.T) {
 					case *widget.Tabs:
 						var need float32
 						for _, tab := range v.List() {
-							need += measureText(t, env, tab.Label, env.cfg.FontSize) + c.ex.viewTabs.TabPadding()*2
+							need += measureText(t, env, tab.Label, v.FontSize()) + v.TabPadding()*2
 						}
 						if need > b.Width+0.5 {
 							t.Errorf("CLIP-TABS %s %.0f>%.0f", view, need, b.Width)

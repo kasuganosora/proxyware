@@ -93,7 +93,7 @@ func renderKernelFrame(t *testing.T, view, path string) {
 	// what the first real frame exposed for "暂停".
 	var tabsWidth float32
 	for _, tab := range c.ex.viewTabs.List() {
-		tabsWidth += env.cfg.TextRenderer.MeasureText(tab.Label, env.cfg.FontSize) + c.ex.viewTabs.TabPadding()*2
+		tabsWidth += env.cfg.TextRenderer.MeasureText(tab.Label, c.ex.viewTabs.FontSize()) + c.ex.viewTabs.TabPadding()*2
 	}
 	if b := env.tree.Get(c.ex.viewTabs.ElementID()).Layout().Bounds; tabsWidth > b.Width {
 		t.Errorf("%s view: %d tab headers need %.0fpx but only %.0fpx is available; the last tab would be clipped",

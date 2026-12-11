@@ -23,17 +23,24 @@ func TestChromeFollowsTheSpacingScale(t *testing.T) {
 				return r.X, r.Y, r.Width, r.Height
 			}
 
-			// Favorites: 8pt inset, 20pt captions, 24pt rows on a
-			// 28pt rhythm, everything on the 4pt grid.
+			// Favorites: 12pt reading inset, 20pt captions, 24pt rows on a
+			// 28pt rhythm, everything on the 4pt grid. The text-only rows
+			// span the panel; their label inset is what aligns the glyphs.
 			rows := []widget.Widget{c.sidebarAll, c.sidebarPin, c.sidebarDomains}
-			if _, _, _, hh := b(c.sidebarTitle); hh != ctlSmall {
-				t.Errorf("Favorites caption height = %.0f, want %.0f", hh, ctlSmall)
+			sx, _, _, hh := b(c.sidebarTitle)
+			if hh != ctlSmall || sx != chromeInset {
+				t.Errorf("Favorites caption height/inset = %.0f/%.0f, want %.0f/%.0f",
+					hh, sx, ctlSmall, chromeInset)
 			}
 			var prevY float32
 			for i, row := range rows {
 				x, y, rw, rh := b(row)
-				if x != space2 || rw != m.sidebarW-2*space2 || rh != ctlRegular {
+				if x != 0 || rw != m.sidebarW || rh != ctlRegular {
 					t.Errorf("sidebar row %d bounds = (%.0f,%.0f,%.0f,%.0f)", i, x, y, rw, rh)
+				}
+				if btn, ok := row.(*widget.Button); !ok || btn.LabelInset() != chromeInset ||
+					x+btn.LabelInset() != sx {
+					t.Errorf("sidebar row %d glyph does not align with its caption", i)
 				}
 				if !onGrid(y) || !onGrid(rh) {
 					t.Errorf("sidebar row %d is off the 4pt grid: y=%.0f h=%.0f", i, y, rh)
@@ -67,10 +74,10 @@ func TestChromeFollowsTheSpacingScale(t *testing.T) {
 				!gap(paneHeaderH-(metricsY+metricsH-detailY), space1) {
 				t.Error("pane header bands are not separated by a single 4pt gap")
 			}
-			// 8pt pane inset plus the library's 8pt text pad = 16pt margin.
+			// 12pt pane inset plus the library's 8pt text pad = 20pt margin.
 			respX := m.formX + (m.formW-1)/2 + 1
 			tx, ty, tw, _ := b(c.textView)
-			if tx-respX != space2 || tw != (m.formW-1)/2-2*space2 ||
+			if tx-respX != chromeInset || tw != (m.formW-1)/2-2*chromeInset ||
 				ty != detailY+paneHeaderH {
 				t.Errorf("inspector content inset = %.0f, width %.0f, y %.0f",
 					tx-respX, tw, ty)

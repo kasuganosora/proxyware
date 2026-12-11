@@ -550,11 +550,11 @@ func TestCSSFrameDrivesMainLayout(t *testing.T) {
 		{"table follows CSS list", dimsOf(tree, c.table), frameDims{sidebarW, 64, 1280 - sidebarW, 341.8}},
 		{"inspector form box", dimsOf(tree, c.frame.form), frameDims{sidebarW, 445.8, 1280 - sidebarW, 330.2}},
 		// The find bar shares the inspector tab strip, so the Response body
-		// starts below the pane header with an 8pt content inset on both
-		// sides (16pt once PlainTextView adds its own text pad).
+		// starts below the pane header with a 12pt content inset on both
+		// sides (20pt once PlainTextView adds its own text pad).
 		{"text view below pane header", dimsOf(tree, c.textView),
-			frameDims{sidebarW + (1280-sidebarW-1)/2 + 1 + space2,
-				445.8 + paneHeaderH, (1280-sidebarW-1)/2 - 2*space2, 250.2}},
+			frameDims{sidebarW + (1280-sidebarW-1)/2 + 1 + chromeInset,
+				445.8 + paneHeaderH, (1280-sidebarW-1)/2 - 2*chromeInset, 250.2}},
 	}
 	for _, ck := range checks {
 		near(t, ck.name+" X", ck.got.x, ck.want.x)

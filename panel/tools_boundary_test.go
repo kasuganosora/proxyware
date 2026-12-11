@@ -114,7 +114,7 @@ func TestKernelStateLineFitsInRealFrame(t *testing.T) {
 		t.Skip("no text renderer in this environment")
 	}
 	b := env.tree.Get(c.ex.kernelStateText2.ElementID()).Layout().Bounds
-	w := env.cfg.TextRenderer.MeasureText(c.ex.kernelStateText2.Text(), 12)
+	w := env.cfg.TextRenderer.MeasureText(c.ex.kernelStateText2.Text(), c.ex.kernelStateText2.FontSize())
 	if w > b.Width {
 		t.Errorf("kernel state line needs %.0fpt but has %.0fpt: %q", w, b.Width,
 			c.ex.kernelStateText2.Text())

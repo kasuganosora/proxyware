@@ -73,7 +73,7 @@ func TestProvenanceHintFitsInRealFrame(t *testing.T) {
 		t.Fatalf("hint has empty bounds at 1280x800: %+v", b)
 	}
 	if env.cfg.TextRenderer != nil {
-		if want := env.cfg.TextRenderer.MeasureText(hint, 12); want > b.Width/2 {
+		if want := env.cfg.TextRenderer.MeasureText(hint, c.hintText.FontSize()); want > b.Width/2 {
 			t.Errorf("hint needs %.0fpx but only %.0fpx is usable: %q", want, b.Width/2, hint)
 		}
 	}

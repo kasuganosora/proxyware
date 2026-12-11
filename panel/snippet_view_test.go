@@ -110,7 +110,7 @@ func TestCodeViewRealFrame(t *testing.T) {
 
 	var tabsWidth float32
 	for _, tab := range c.ex.viewTabs.List() {
-		tabsWidth += env.cfg.TextRenderer.MeasureText(tab.Label, env.cfg.FontSize) + c.ex.viewTabs.TabPadding()*2
+		tabsWidth += env.cfg.TextRenderer.MeasureText(tab.Label, c.ex.viewTabs.FontSize()) + c.ex.viewTabs.TabPadding()*2
 	}
 	if b := env.tree.Get(c.ex.viewTabs.ElementID()).Layout().Bounds; tabsWidth > b.Width {
 		t.Fatalf("%d tabs need %.0fpx, only %.0fpx available", len(c.ex.viewTabs.List()), tabsWidth, b.Width)
