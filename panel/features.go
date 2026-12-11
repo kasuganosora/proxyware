@@ -623,6 +623,10 @@ func (c *Controller) buildContextMenu() {
 				verb := "隐藏"
 				if !currentlyVisible {
 					verb = "显示"
+					// A tail column can be off-screen on a narrow window.
+					// Pan the list to it instead of reporting a column the
+					// operator cannot see.
+					c.table.EnsureColumnVisible(idx)
 				}
 				c.postMessage(fmt.Sprintf("已%s「%s」列", verb, title))
 			},

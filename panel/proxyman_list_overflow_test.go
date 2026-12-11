@@ -6,6 +6,9 @@ import (
 
 	"proxyware/capture"
 
+	"github.com/kasuganosora/ui/core"
+	"github.com/kasuganosora/ui/event"
+	uimath "github.com/kasuganosora/ui/math"
 	"github.com/kasuganosora/ui/render"
 )
 
@@ -152,5 +155,143 @@ func TestProxymanListOverflowIsClippedAndURLIsReadableOnRealFrame(t *testing.T) 
 	}
 	if ink < 30 {
 		t.Errorf("URL column has only %d bright pixels in the real frame", ink)
+	}
+}
+
+// The clipped tail must be reachable: horizontal wheel / trackpad pan,
+// Shift+wheel, arrow keys and the visibility menu's EnsureColumnVisible all
+// move the same library-owned scrollX, while the status gutter stays fixed.
+func TestProxymanListTailColumnsAreReachableByHorizontalScroll(t *testing.T) {
+	env := newTestEnv(t, 960, 494)
+	defer env.close()
+	store := capture.NewStore()
+	proxy := capture.NewProxy("127.0.0.1:0", store)
+	c, root := newController(t, env.tree, env.cfg, store, proxy)
+	listFixture(t, c, store)
+	c.Layout(env.tree, root, 960, 494)
+
+	b := c.table.Bounds()
+	last := len(listColumnSpecs) - 1
+	max := c.table.MaxScrollX()
+	if max <= 0 {
+		t.Fatalf("960pt list has no horizontal scroll range: %.0f", max)
+	}
+	if listColumnX(c, last) < b.X+b.Width {
+		t.Fatal("tail column is already on screen; this window is not overflowing")
+	}
+
+	d := core.NewDispatcher(env.tree)
+	wheel := func(e *event.Event) {
+		e.Type = event.MouseWheel
+		d.Dispatch(c.table.ElementID(), e)
+	}
+	wheel(&event.Event{WheelDX: 1})
+	if got := c.table.ScrollX(); got <= 0 {
+		t.Errorf("horizontal wheel did not pan: scrollX %.0f", got)
+	}
+	before := c.table.ScrollX()
+	wheel(&event.Event{WheelDY: 1, Modifiers: event.Modifiers{Shift: true}})
+	if c.table.ScrollX() <= before {
+		t.Error("Shift+wheel did not pan")
+	}
+	before = c.table.ScrollX()
+	wheel(&event.Event{WheelDY: 1})
+	if c.table.ScrollX() != before {
+		t.Error("a vertical wheel panned the list horizontally")
+	}
+	key := &event.Event{Type: event.KeyDown, Key: event.KeyArrowRight}
+	d.Dispatch(c.table.ElementID(), key)
+	if !key.IsStopped() || c.table.ScrollX() <= before {
+		t.Errorf("ArrowRight did not pan: stopped %v, scrollX %.0f", key.IsStopped(), c.table.ScrollX())
+	}
+
+	c.table.SetScrollX(max)
+	tail := c.table.ColumnBounds(last)
+	if tail.X < b.X+listGutterW-0.5 || tail.X+tail.Width > b.X+b.Width+0.5 {
+		t.Errorf("tail column not fully revealed at max scroll: %+v", tail)
+	}
+	if first := c.table.ColumnBounds(0); first.X >= b.X+listGutterW {
+		t.Errorf("leading column did not pan out: %+v", first)
+	}
+
+	// A scrolled-away leading column still emits text commands whose origin
+	// is left of the viewport; the nested column scissor is what keeps those
+	// glyphs out of the fixed gutter. OrderedForPaint bakes that scissor
+	// onto every draw, so check the baked clip rather than the raw origin.
+	buf := render.NewCommandBuffer()
+	c.table.Draw(buf)
+	ordered := render.OrderedForPaint(buf.Commands())
+	colView := uimath.NewRect(b.X+listGutterW, b.Y, b.Width-listGutterW, b.Height)
+	// Intersection() rebuilds Height from min/max in float32, so compare the
+	// horizontal edges (integer points) rather than the whole rect.
+	sameColumnClip := func(r uimath.Rect) bool {
+		return r.X == colView.X && r.Width == colView.Width
+	}
+	cur, sawColView := uimath.Rect{}, false
+	for _, cmd := range ordered {
+		if cmd.Type == render.CmdClip && cmd.Clip != nil {
+			cur = cmd.Clip.Bounds
+			if sameColumnClip(cur) {
+				sawColView = true
+			}
+			continue
+		}
+		if cmd.Type == render.CmdText && cmd.Text != nil &&
+			cmd.Text.X < colView.X && !sameColumnClip(cur) {
+			t.Errorf("column text at %.0f is baked without the gutter scissor: %+v",
+				cmd.Text.X, cur)
+		}
+	}
+	if !sawColView {
+		t.Error("no nested column-viewport scissor in the paint sequence")
+	}
+	tailGlyphs := 0
+	for _, cmd := range buf.Commands() {
+		if cmd.Type != render.CmdText || cmd.Text == nil {
+			continue
+		}
+		if cmd.Text.X >= tail.X && cmd.Text.X < tail.X+tail.Width {
+			tailGlyphs += len(cmd.Text.Glyphs)
+		}
+	}
+	if tailGlyphs == 0 {
+		t.Error("the revealed tail column painted no glyphs")
+	}
+	if got := buf.CurrentClip(); got.Width < 1e5 {
+		t.Errorf("clip stack was not restored: %+v", got)
+	}
+}
+
+func TestProxymanListVisibilityMenuPansToANewlyShownColumn(t *testing.T) {
+	env := newTestEnv(t, 960, 494)
+	defer env.close()
+	c, root := newController(t, env.tree, env.cfg,
+		capture.NewStore(), capture.NewProxy("127.0.0.1:0", capture.NewStore()))
+	c.Layout(env.tree, root, 960, 494)
+	last := len(listColumnSpecs) - 1
+	c.table.SetColumnVisible(last, false)
+	c.table.SetScrollX(0)
+	c.buildContextMenu()
+	clicked := false
+	for _, item := range c.ex.ctxMenu.Items() {
+		if item.Label == "显示 Comment" {
+			item.OnClick()
+			clicked = true
+			break
+		}
+	}
+	if !clicked {
+		t.Fatal("menu has no 显示 Comment entry")
+	}
+	if !c.table.IsColumnVisible(last) {
+		t.Fatal("Comment stayed hidden")
+	}
+	if c.table.ScrollX() <= 0 {
+		t.Errorf("showing an off-screen tail column did not pan: scrollX %.0f", c.table.ScrollX())
+	}
+	b := c.table.Bounds()
+	r := c.table.ColumnBounds(last)
+	if r.X < b.X+listGutterW-0.5 || r.X+r.Width > b.X+b.Width+0.5 {
+		t.Errorf("newly shown column is not fully visible: %+v", r)
 	}
 }
