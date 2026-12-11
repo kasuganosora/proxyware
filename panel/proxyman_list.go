@@ -27,6 +27,13 @@ const (
 	listGutterW   float32 = 31
 	listURLColumn         = 1
 
+	// The reference frame's URL column is 232pt wide. On a narrow window the
+	// fixed columns already consume ~770pt, so fitting everything used to
+	// squeeze URL down to the library's 40pt floor and show only "…".
+	// Proxyman keeps the URL readable and lets the tail columns run off the
+	// right edge; the library clips that overflow at the table bounds.
+	listURLMinWidth float32 = 232
+
 	// Decorations grow with the row so the taller bands do not read as empty.
 	listBadgeH float32 = 14
 	listDotD   float32 = 10
@@ -72,27 +79,31 @@ var listChrome = widget.TableChrome{
 // These are content widths: the UI library's SetCellInset adds the reading
 // gutter on both sides of each fixed column (v0.4.0+), so no host-side
 // compensation is needed and the reference proportions stay untouched.
+// minWidth is the one exception: URL declares the reference's 232pt as a
+// floor (v0.4.5+) so a narrow window clips the tail columns instead of
+// reducing the URL column to a bare ellipsis.
 type listColumnSpec struct {
 	key, title string
 	refWidth   float32 // 0 = auto column
+	minWidth   float32 // resolved width floor; 0 = none
 	align      widget.TableColumnAlign
 	ellipsis   bool
 }
 
 var listColumnSpecs = []listColumnSpec{
-	{"id", "#", 34, widget.TableAlignRight, false},
-	{"url", "URL", 0, widget.TableAlignLeft, true}, // auto
-	{"client", "Client", 113, widget.TableAlignLeft, true},
-	{"method", "Method", 59, widget.TableAlignLeft, false},
-	{"status", "Status", 62, widget.TableAlignLeft, false},
-	{"time", "Time", 73, widget.TableAlignLeft, false},
-	{"duration", "Duration", 63, widget.TableAlignRight, false},
-	{"request", "Request", 58, widget.TableAlignRight, false},
-	{"size", "Response", 58, widget.TableAlignRight, false},
-	{"ssl", "SSL", 25, widget.TableAlignCenter, false},
-	{"edited", "Edited", 37, widget.TableAlignCenter, false},
-	{"tools", "Tools", 82, widget.TableAlignLeft, false},
-	{"comment", "Comment", 106, widget.TableAlignLeft, true},
+	{"id", "#", 34, 0, widget.TableAlignRight, false},
+	{"url", "URL", 0, listURLMinWidth, widget.TableAlignLeft, true}, // auto
+	{"client", "Client", 113, 0, widget.TableAlignLeft, true},
+	{"method", "Method", 59, 0, widget.TableAlignLeft, false},
+	{"status", "Status", 62, 0, widget.TableAlignLeft, false},
+	{"time", "Time", 73, 0, widget.TableAlignLeft, false},
+	{"duration", "Duration", 63, 0, widget.TableAlignRight, false},
+	{"request", "Request", 58, 0, widget.TableAlignRight, false},
+	{"size", "Response", 58, 0, widget.TableAlignRight, false},
+	{"ssl", "SSL", 25, 0, widget.TableAlignCenter, false},
+	{"edited", "Edited", 37, 0, widget.TableAlignCenter, false},
+	{"tools", "Tools", 82, 0, widget.TableAlignLeft, false},
+	{"comment", "Comment", 106, 0, widget.TableAlignLeft, true},
 }
 
 // listColumns is the exact header order of the reference:
@@ -103,7 +114,7 @@ func listColumns() []widget.TableColumn {
 	for _, spec := range listColumnSpecs {
 		cols = append(cols, widget.TableColumn{
 			ColKey: spec.key, Title: spec.title,
-			Width: spec.refWidth,
+			Width: spec.refWidth, MinWidth: spec.minWidth,
 			Align: spec.align, Ellipsis: spec.ellipsis, Sorter: true,
 		})
 	}
