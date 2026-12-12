@@ -57,6 +57,11 @@ type ProxyConfig struct {
 	NoCaching    bool             `json:"no_caching,omitempty"`
 	BlockCookies bool             `json:"block_cookies,omitempty"`
 	Filters      []FilterPreset   `json:"filters,omitempty"`
+	// ClientCerts are path-only rules for mTLS origins. Nil means "unset"
+	// so a v1 preset never clears pairs configured by -client-certs.
+	ClientCerts []ClientCertRule `json:"client_certs,omitempty"`
+	// WSInjects are declarative WebSocket frame injection rules.
+	WSInjects []WSFrameRule `json:"ws_injects,omitempty"`
 	// Upstream is the external proxy chain. A nil pointer means "unset", so
 	// loading a v1 preset never clears a chain configured by -upstream.
 	Upstream *UpstreamConfig `json:"upstream,omitempty"`
@@ -128,6 +133,8 @@ func (p *Proxy) Config() ProxyConfig {
 		NoCaching:    p.NoCaching(),
 		BlockCookies: p.BlockCookies(),
 		Filters:      p.FilterPresets(),
+		ClientCerts:  p.ClientCerts(),
+		WSInjects:    p.WSFrameRules(),
 	}
 	up := p.Upstream()
 	cfg.Upstream = &up
@@ -159,6 +166,12 @@ func (p *Proxy) ApplyConfig(cfg ProxyConfig) error {
 	if err := validateFilterPresets(cfg.Filters); err != nil {
 		return fmt.Errorf("配置集筛选预设无效: %w", err)
 	}
+	if _, _, err := validateClientCertRules(cfg.ClientCerts); err != nil {
+		return fmt.Errorf("配置集客户端证书无效: %w", err)
+	}
+	if err := validateWSFrameRules(cfg.WSInjects); err != nil {
+		return fmt.Errorf("配置集 WS 注入规则无效: %w", err)
+	}
 	if cfg.Upstream != nil {
 		if err := cfg.Upstream.Validate(); err != nil {
 			return fmt.Errorf("配置集上游代理无效: %w", err)
@@ -189,6 +202,16 @@ func (p *Proxy) applyConfigValidated(cfg, prev ProxyConfig) error {
 	}
 	p.SetTools(cfg.NoCaching, cfg.BlockCookies)
 	_ = p.SetFilterPresets(cfg.Filters) // already validated by ApplyConfig
+	if cfg.ClientCerts != nil {
+		if err := p.SetClientCerts(cfg.ClientCerts); err != nil {
+			return fmt.Errorf("配置集客户端证书写入失败: %w", p.restoreConfig(prev, err))
+		}
+	}
+	if cfg.WSInjects != nil {
+		if err := p.SetWSFrameRules(cfg.WSInjects); err != nil {
+			return fmt.Errorf("配置集 WS 注入规则写入失败: %w", p.restoreConfig(prev, err))
+		}
+	}
 	if cfg.Upstream != nil {
 		if err := p.SetUpstream(*cfg.Upstream); err != nil {
 			return fmt.Errorf("配置集上游代理写入失败: %w", p.restoreConfig(prev, err))
@@ -212,6 +235,8 @@ func (p *Proxy) restoreConfig(prev ProxyConfig, cause error) error {
 	_ = p.SetThrottle(prev.Throttle)
 	p.SetTools(prev.NoCaching, prev.BlockCookies)
 	_ = p.SetFilterPresets(prev.Filters)
+	_ = p.SetClientCerts(prev.ClientCerts)
+	_ = p.SetWSFrameRules(prev.WSInjects)
 	if prev.Upstream != nil {
 		_ = p.SetUpstream(*prev.Upstream)
 	}

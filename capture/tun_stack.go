@@ -19,7 +19,8 @@ type tunDevice interface {
 }
 
 type tunCounters struct {
-	in, out, bytesIn, bytesOut, conns, dropped atomic.Uint64
+	in, out, bytesIn, bytesOut, conns, dropped         atomic.Uint64
+	udpIn, udpOut, udpDropped, dnsQueries, quicBlocked atomic.Uint64
 }
 
 func (c *tunCounters) snapshot() TUNStats {
@@ -27,13 +28,17 @@ func (c *tunCounters) snapshot() TUNStats {
 		PacketsIn: c.in.Load(), PacketsOut: c.out.Load(),
 		BytesIn: c.bytesIn.Load(), BytesOut: c.bytesOut.Load(),
 		Connections: c.conns.Load(), Dropped: c.dropped.Load(),
+		UDPPacketsIn: c.udpIn.Load(), UDPPacketsOut: c.udpOut.Load(),
+		UDPDropped: c.udpDropped.Load(), DNSQueries: c.dnsQueries.Load(),
+		QUICBlocked: c.quicBlocked.Load(),
 	}
 }
 
 // tunStack terminates TCP connections arriving on the TUN device and exposes
-// them as a net.Listener. IPv6, UDP, fragments and out-of-order segments are
-// deliberately out of scope: a virtual loopback interface has no packet loss,
-// so the simple in-order state machine is both sufficient and auditable.
+// them as a net.Listener. UDP is handled by an optional forwarder (DNS proxy
+// plus 5-tuple NAT); IPv6, fragments and out-of-order segments remain out of
+// scope: a virtual loopback interface has no packet loss, so the simple
+// in-order TCP state machine is both sufficient and auditable.
 type tunStack struct {
 	dev    tunDevice
 	mss    uint16
@@ -52,6 +57,9 @@ type tunStack struct {
 	// inbound is evaluated once per SYN. It reads an immutable atomic
 	// snapshot in the Proxy, so calling it while holding s.mu is safe.
 	inbound func(src, dst [4]byte, sp, dp uint16) string
+	// udp owns the DNS proxy and the UDP NAT. Nil means UDP is disabled and
+	// every datagram on the device is counted as dropped.
+	udp *tunUDPForwarder
 }
 
 func newTUNStack(dev tunDevice, mtu int) *tunStack {
@@ -89,6 +97,9 @@ func (s *tunStack) Close() error {
 			delete(s.conns, key)
 		}
 		s.mu.Unlock()
+		if s.udp != nil {
+			s.udp.Close()
+		}
 		err = s.dev.Close()
 	})
 	return err
@@ -105,6 +116,22 @@ func (s *tunStack) send(p tunPacket) {
 	}
 	s.stats.out.Add(1)
 	s.stats.bytesOut.Add(uint64(len(b)))
+}
+
+// sendUDP writes a complete IPv4/UDP datagram back into the device. DNS
+// answers and NAT replies share the one write lock, so two goroutines can
+// never interleave half-written packets.
+func (s *tunStack) sendUDP(b []byte) {
+	s.writeMu.Lock()
+	n, err := s.dev.Write(b)
+	s.writeMu.Unlock()
+	if err != nil || n != len(b) {
+		s.stats.udpDropped.Add(1)
+		return
+	}
+	s.stats.out.Add(1)
+	s.stats.bytesOut.Add(uint64(len(b)))
+	s.stats.udpOut.Add(1)
 }
 
 // reply builds the reverse-direction packet for a connection and emits it.
@@ -144,11 +171,15 @@ func (s *tunStack) readLoop() {
 		s.stats.in.Add(1)
 		s.stats.bytesIn.Add(uint64(n))
 		pkt, ok := parseIPv4TCP(buf[:n])
-		if !ok {
-			s.stats.dropped.Add(1)
+		if ok {
+			s.handlePacket(pkt)
 			continue
 		}
-		s.handlePacket(pkt)
+		if udp, ok := parseIPv4UDP(buf[:n]); ok && s.udp != nil {
+			s.udp.handle(udp)
+			continue
+		}
+		s.stats.dropped.Add(1)
 	}
 	select {
 	case <-s.closed:

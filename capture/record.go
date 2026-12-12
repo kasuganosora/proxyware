@@ -83,6 +83,8 @@ type Record struct {
 	// An explicit Delete still removes it.
 	Pinned bool
 	// Frames holds WebSocket frames observed on an upgraded connection.
+	// Injected frames (from a rule or the injection API) are marked so the
+	// inspector can tell synthesised traffic from what a peer actually sent.
 	Frames []Frame
 	// BodyPath points at a spooled full body when the in-memory preview was
 	// capped. Empty means the whole body fit in ReqRaw/RespRaw.
@@ -104,6 +106,7 @@ type Frame struct {
 	Length    int
 	Payload   string
 	Truncated bool
+	Injected  bool // frame synthesised by a rule or the injection API
 }
 
 // ProtocolLabel returns Proto with a stable fallback for older imports.

@@ -283,10 +283,15 @@ func (p *Proxy) dialHTTPConnect(u *url.URL, target string) (net.Conn, error) {
 		return nil, err
 	}
 	if u.Scheme == "https" {
-		tlsConn := tls.Client(conn, &tls.Config{
-			ServerName: u.Hostname(),
-			MinVersion: tls.VersionTLS12,
-		})
+		cfg := p.upstreamTLSConfig(false)
+		cfg.ServerName = u.Hostname()
+		if cert, ok := p.clientCertificateFor(u.Host); ok {
+			// GetClientCertificate reads the request context, which a raw
+			// CONNECT dial does not have. Set the pair explicitly here.
+			cfg.GetClientCertificate = nil
+			cfg.Certificates = []tls.Certificate{*cert}
+		}
+		tlsConn := tls.Client(conn, cfg)
 		if err := tlsConn.Handshake(); err != nil {
 			conn.Close()
 			return nil, fmt.Errorf("上游代理 TLS 握手失败: %w", err)
@@ -359,6 +364,13 @@ type ProxyStatus struct {
 	UpstreamState string // 直连 / 未检测 / 可达 / 不可达
 	UpstreamError string
 	PAC           bool
+	// ClientCerts counts installed mTLS pairs; paths and keys never appear
+	// in a status snapshot. ClientCertsMatched counts how often a pair was
+	// actually selected for an upstream TLS connection.
+	ClientCerts        int
+	ClientCertsMatched uint64
+	// WSFrameRules counts declarative WebSocket frame injection rules.
+	WSFrameRules int
 	// TUN is the global-capture device. TUNState uses the same four labels
 	// on the CLI and in the GUI (关闭 / 未启动 / 运行中 / 异常).
 	TUN      TUNConfig
@@ -382,21 +394,24 @@ func (p *Proxy) Status() ProxyStatus {
 	_, pac := p.PACConfig()
 	rt := p.TUNStatus()
 	st := ProxyStatus{
-		Running:          p.Running(),
-		Addr:             p.ListenAddr(),
-		Upstream:         cfg,
-		UpstreamState:    "直连",
-		PAC:              pac,
-		TUN:              p.TUN(),
-		TUNState:         TUNStatusLabel(rt),
-		TUNError:         rt.Error,
-		TUNStats:         rt.Stats,
-		TUNEgress:        rt.Egress,
-		TUNInboundRules:  rt.InboundRules,
-		TUNOutboundRules: rt.OutboundRules,
-		TUNRuleHits:      rt.RuleHits,
-		TUNRuleBlocks:    rt.RuleBlocks,
-		TUNRuleDirects:   rt.RuleDirects,
+		Running:            p.Running(),
+		Addr:               p.ListenAddr(),
+		Upstream:           cfg,
+		UpstreamState:      "直连",
+		PAC:                pac,
+		ClientCerts:        len(p.ClientCerts()),
+		ClientCertsMatched: p.clientCerts.matched.Load(),
+		WSFrameRules:       len(p.WSFrameRules()),
+		TUN:                p.TUN(),
+		TUNState:           TUNStatusLabel(rt),
+		TUNError:           rt.Error,
+		TUNStats:           rt.Stats,
+		TUNEgress:          rt.Egress,
+		TUNInboundRules:    rt.InboundRules,
+		TUNOutboundRules:   rt.OutboundRules,
+		TUNRuleHits:        rt.RuleHits,
+		TUNRuleBlocks:      rt.RuleBlocks,
+		TUNRuleDirects:     rt.RuleDirects,
 	}
 	if err := p.ServeError(); err != nil {
 		st.ServeError = err.Error()

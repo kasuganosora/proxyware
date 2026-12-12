@@ -35,6 +35,9 @@ type TUNConfig struct {
 	Interface string    `json:"interface,omitempty"`
 	Inbound   []TUNRule `json:"inbound,omitempty"`
 	Outbound  []TUNRule `json:"outbound,omitempty"`
+	// UDP enables the DNS proxy and datagram forwarding. Nil keeps the old
+	// IPv4/TCP-only behaviour so existing config sets are unchanged.
+	UDP *TUNUDPConfig `json:"udp,omitempty"`
 }
 
 const (
@@ -140,6 +143,11 @@ func (c TUNConfig) Validate() error {
 	if _, err := compileTUNRules(c.Outbound, true); err != nil {
 		return err
 	}
+	if c.UDP != nil {
+		if err := c.UDP.Normalised().Validate(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -158,6 +166,10 @@ func (c TUNConfig) Normalised() TUNConfig {
 		Interface: strings.TrimSpace(c.Interface),
 		Inbound:   append([]TUNRule(nil), c.Inbound...),
 		Outbound:  append([]TUNRule(nil), c.Outbound...),
+	}
+	if c.UDP != nil {
+		udp := c.UDP.Normalised()
+		out.UDP = &udp
 	}
 	for i := range out.Inbound {
 		out.Inbound[i].Hosts = cleanTUNList(out.Inbound[i].Hosts)
@@ -380,6 +392,8 @@ func TUNGuide(c TUNConfig) string {
 	fmt.Fprintf(&b, "TUN 全局捕获：%s · %s · MTU %d\n", c.Name, c.Address, c.MTU)
 	if len(c.DNS) > 0 {
 		fmt.Fprintf(&b, "DNS：%s\n", strings.Join(c.DNS, ", "))
+	} else if c.UDP != nil && c.UDP.Enabled && c.UDP.DNS {
+		fmt.Fprintf(&b, "DNS：把系统 DNS 指向虚拟网关 %s（本程序在 UDP/53 提供 DNS 代理）\n", c.Gateway())
 	} else {
 		b.WriteString("DNS：保持系统现有配置（本程序不提供 DNS 服务）\n")
 	}
@@ -420,7 +434,23 @@ func TUNGuide(c TUNConfig) string {
 	if e.Gateway == "" && len(c.Exclude) > 0 {
 		b.WriteString("排除路由里的物理网关/接口请先用 route -n get default（macOS）或 ip route（Linux）确认后替换。\n")
 	}
-	b.WriteString("限制：用户态栈只处理 IPv4/TCP，不提供 DNS 服务；DNS 请指向不经过虚拟接口的解析器。\n")
+	if c.UDP != nil && c.UDP.Enabled {
+		fmt.Fprintf(&b, "UDP：DNS 代理 %s · 数据报透传 %s · QUIC %s\n",
+			map[bool]string{true: "开启", false: "关闭"}[c.UDP.DNS],
+			map[bool]string{true: "开启", false: "关闭"}[c.UDP.Forward],
+			map[bool]string{true: "阻断（促使降级 TCP）", false: "原样透传"}[c.UDP.BlockQUIC])
+		if c.UDP.DNS {
+			resolvers := c.UDP.Resolvers
+			if len(resolvers) == 0 {
+				resolvers = systemResolvers()
+			}
+			fmt.Fprintf(&b, "DNS 解析器（走物理出口）：%s\n", strings.Join(resolvers, ", "))
+			b.WriteString("把系统 DNS 指向虚拟网关即可；AAAA 一律回空答案，避免 IPv6 绕过捕获。\n")
+		}
+	} else {
+		b.WriteString("UDP：未启用，虚拟接口上的 UDP 数据报会被丢弃（含 DNS）。\n")
+	}
+	b.WriteString("限制：不支持 IPv6、分片与 QUIC 解密；QUIC 只能透传或按规则阻断。\n")
 	b.WriteString("回环防护：本程序自身发起的所有出站连接绑定物理出口，不依赖上面的排除路由；排除路由供其它进程与服务使用。\n")
 	return b.String()
 }
@@ -435,6 +465,12 @@ type TUNStats struct {
 	BytesOut    uint64
 	Connections uint64
 	Dropped     uint64
+	// UDP half: QUIC stays opaque and is never decrypted.
+	UDPPacketsIn  uint64
+	UDPPacketsOut uint64
+	UDPDropped    uint64
+	DNSQueries    uint64
+	QUICBlocked   uint64
 }
 
 // TUNRuntime is the live device state. A config may be enabled without a
@@ -486,6 +522,10 @@ func (s *tunState) config() TUNConfig {
 	out.Exclude = append([]string(nil), s.cfg.Exclude...)
 	out.Inbound = copyTUNRules(s.cfg.Inbound)
 	out.Outbound = copyTUNRules(s.cfg.Outbound)
+	if s.cfg.UDP != nil {
+		udp := s.cfg.UDP.Normalised()
+		out.UDP = &udp
+	}
 	return out
 }
 
@@ -636,6 +676,13 @@ func (p *Proxy) StartTUN() error {
 	stack := newTUNStack(dev, cfg.MTU)
 	stack.onExit = func(err error) { p.onTUNDeviceExit(dev, err) }
 	stack.inbound = p.inboundAction
+	if cfg.UDP != nil && cfg.UDP.Enabled {
+		var gw [4]byte
+		if ip := net.ParseIP(cfg.Gateway()); ip != nil {
+			copy(gw[:], ip.To4())
+		}
+		stack.udp = newTUNUDPForwarder(p, stack, cfg.UDP.Normalised(), gw)
+	}
 	go stack.readLoop()
 	go p.serveTUNStack(stack)
 	p.tun.dev, p.tun.stack = dev, stack

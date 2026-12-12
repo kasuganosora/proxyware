@@ -157,6 +157,9 @@ func (p *Proxy) runExchange(req *http.Request, meta exchangeMeta) (ex *exchange,
 	// dropped exchanges must not report invented DNS/TCP/TLS timings.
 	var collector *timingCollector
 	out, collector = withTiming(out, start)
+	// The TLS handshake needs the destination host to pick the right client
+	// certificate; the RoundTrip context is what crypto/tls exposes there.
+	out = out.WithContext(withClientCertHost(out.Context(), out.URL.Host))
 	ex.timing = collector
 	resp, err := p.transport.RoundTrip(out)
 	if err != nil {

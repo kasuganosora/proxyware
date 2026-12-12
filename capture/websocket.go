@@ -192,18 +192,36 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	// rw.Reader may already hold the first frame; bufferedConn puts those
 	// bytes back in front of the TCP stream.
 	down := &bufferedConn{Conn: client, r: rw.Reader}
+	defer p.forgetWSInjections(id)
+	// Rules with once=true fire at handshake time, before any peer frame can
+	// race with them. The relays drain the queue and repeat the once=false
+	// rules before each forwarded frame.
+	p.queueWSInjections(id, r.Host)
 	var seq atomic.Int64
 	var bytesIn, bytesOut atomic.Int64
+	// Both relays publish their downstream writer so InjectWSFrame can write
+	// immediately on an idle socket instead of waiting for the next peer frame.
+	srvOut := &wsFrameOutput{
+		w:      &autoFlushWriter{Writer: clientWriter},
+		masked: false, seq: &seq, total: &bytesIn,
+	}
+	cliOut := &wsFrameOutput{
+		w: target, masked: true, seq: &seq, total: &bytesOut,
+	}
+	p.registerWSOutput(id, "server", srvOut)
+	p.registerWSOutput(id, "client", cliOut)
+	defer p.unregisterWSOutput(id, "server")
+	defer p.unregisterWSOutput(id, "client")
 	go func() {
 		// Buffered writes must be flushed per frame, otherwise the client
 		// would not see a message until the connection closed.
-		p.relayWSFrames(upstreamReader, &autoFlushWriter{Writer: clientWriter},
-			"server", id, &seq, &bytesIn)
+		p.relayWSFrames(upstreamReader, srvOut,
+			"server", id, r.Host, out, &seq, &bytesIn)
 		if tc, ok := target.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
-	p.relayWSFrames(down, target, "client", id, &seq, &bytesOut)
+	p.relayWSFrames(down, cliOut, "client", id, r.Host, out, &seq, &bytesOut)
 	if tc, ok := client.(*net.TCPConn); ok {
 		_ = tc.CloseWrite()
 	}
@@ -218,17 +236,34 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 // writes the exact original bytes downstream. Extensions such as
 // permessage-deflate keep working: payloads are never reinterpreted or
 // re-encoded, only a short preview is retained for the inspector.
-func (p *Proxy) relayWSFrames(src io.Reader, dst io.Writer, direction string, id int,
-	seq *atomic.Int64, total *atomic.Int64) {
+func (p *Proxy) relayWSFrames(src io.Reader, out *wsFrameOutput, direction string, id int,
+	host string, req *http.Request, seq *atomic.Int64, total *atomic.Int64) {
 	br := bufio.NewReader(src)
+	masked := direction == "client" // client->server frames must carry a mask
 	for {
+		p.repeatWSInjections(id, host)
+		for _, in := range p.takeWSInjections(id, direction) {
+			frame, err := encodeWSFrame(in.opcode, in.payload, masked)
+			if err != nil {
+				continue
+			}
+			if err := out.writeFrame(func(w io.Writer) error {
+				_, err := w.Write(frame)
+				return err
+			}); err != nil {
+				return
+			}
+			total.Add(int64(len(frame)))
+			p.publishWSFrame(id, direction, in.opcode, true, wsPreview(in.payload), true, len(in.payload), seq, total)
+		}
+
 		header := make([]byte, 2)
 		if _, err := io.ReadFull(br, header); err != nil {
 			return
 		}
 		fin := header[0]&0x80 != 0
 		opcode := header[0] & 0x0f
-		masked := header[1]&0x80 != 0
+		maskedFrame := header[1]&0x80 != 0
 		length := uint64(header[1] & 0x7f)
 		raw := append([]byte(nil), header...)
 		readExtra := func(n int) ([]byte, bool) {
@@ -254,53 +289,124 @@ func (p *Proxy) relayWSFrames(src io.Reader, dst io.Writer, direction string, id
 			length = binary.BigEndian.Uint64(b)
 		}
 		var mask [4]byte
-		if masked {
+		if maskedFrame {
 			b, ok := readExtra(4)
 			if !ok {
 				return
 			}
 			copy(mask[:], b)
 		}
-		if _, err := dst.Write(raw); err != nil {
+		// Frames beyond the editing budget (and fragmented / control frames)
+		// keep the streaming, byte-for-byte path: extensions such as
+		// permessage-deflate stay intact because payloads are never decoded.
+		if length > wsBreakMaxBytes || !fin || opcode < 1 || opcode > 2 || !p.Breakpoints.hasFrameRule() {
+			// Hold the frame lock across header and payload: an injection
+			// landing between the two Writes would corrupt the stream.
+			if err := out.writeFrame(func(w io.Writer) error {
+				return p.streamWSFrame(br, w, raw, mask, maskedFrame, length,
+					direction, opcode, fin, id, seq, total)
+			}); err != nil {
+				return
+			}
+			continue
+		}
+		payload := make([]byte, length)
+		if _, err := io.ReadFull(br, payload); err != nil {
 			return
 		}
-		total.Add(int64(len(raw)))
-		preview := &prefixCapture{limit: wsPreviewBytes}
-		written, copyErr := io.CopyN(io.MultiWriter(dst, preview), br, int64(length))
-		total.Add(written)
-		display := preview.buf
-		if masked {
-			unmasked := make([]byte, len(display))
+		display := payload
+		if maskedFrame {
+			display = append([]byte(nil), payload...)
 			for i := range display {
-				unmasked[i] = display[i] ^ mask[i%4]
+				display[i] ^= mask[i%4]
 			}
-			display = unmasked
 		}
-		// Publish the running byte count on every frame. A websocket can stay
-		// open for hours; settling only on close would leave the session list
-		// showing 0 B for the whole conversation.
-		bytesSoFar := int(total.Load())
-		p.Store.Complete(id, func(x *Record) {
-			x.Frames = append(x.Frames, Frame{
-				Seq:       int(seq.Add(1)),
-				At:        time.Now(),
-				Direction: direction,
-				Opcode:    opcode,
-				Fin:       fin,
-				Length:    int(length),
-				Payload:   sanitizeBody(display),
-				Truncated: length > wsPreviewBytes,
-			})
-			if direction == "client" {
-				x.ReqSize = bytesSoFar
-			} else {
-				x.RespSize = bytesSoFar
+		edited, action, name := p.Breakpoints.InterceptFrame(id, req, display, direction, opcode)
+		if action == BreakDrop {
+			// Dropped frames never reach dst and are not recorded as traffic;
+			// the breakpoint name on the session is the audit trail.
+			p.Store.Complete(id, func(x *Record) { x.Breakpoint = name })
+			continue
+		}
+		if name != "" {
+			p.Store.Complete(id, func(x *Record) { x.Breakpoint = name })
+		}
+		wire := append(raw, payload...)
+		if string(edited) != string(display) {
+			// Re-encode with the direction's masking rule; the original mask
+			// key is deliberately not reused for bytes the operator typed.
+			frame, err := encodeWSFrame(opcode, edited, masked)
+			if err == nil {
+				wire = frame
 			}
-		})
-		if copyErr != nil {
+			display = edited
+		}
+		if err := out.writeFrame(func(w io.Writer) error {
+			_, err := w.Write(wire)
+			return err
+		}); err != nil {
 			return
 		}
+		total.Add(int64(len(wire)))
+		p.publishWSFrame(id, direction, opcode, fin, wsPreview(display), false, len(display), seq, total)
 	}
+}
+
+func wsPreview(b []byte) []byte {
+	if len(b) > wsPreviewBytes {
+		return b[:wsPreviewBytes]
+	}
+	return b
+}
+
+// streamWSFrame is the untouched fast path: the header bytes are written
+// verbatim and the payload is copied without ever being held in memory.
+func (p *Proxy) streamWSFrame(br *bufio.Reader, dst io.Writer, raw []byte, mask [4]byte,
+	masked bool, length uint64, direction string, opcode uint8, fin bool, id int,
+	seq *atomic.Int64, total *atomic.Int64) error {
+	if _, err := dst.Write(raw); err != nil {
+		return err
+	}
+	total.Add(int64(len(raw)))
+	preview := &prefixCapture{limit: wsPreviewBytes}
+	written, copyErr := io.CopyN(io.MultiWriter(dst, preview), br, int64(length))
+	total.Add(written)
+	display := preview.buf
+	if masked {
+		unmasked := make([]byte, len(display))
+		for i := range unmasked {
+			unmasked[i] = display[i] ^ mask[i%4]
+		}
+		display = unmasked
+	}
+	p.publishWSFrame(id, direction, opcode, fin, display, false, int(length), seq, total)
+	return copyErr
+}
+
+// publishWSFrame updates the live session on every frame. A websocket can stay
+// open for hours; settling only on close would leave the session list showing
+// 0 B for the whole conversation.
+func (p *Proxy) publishWSFrame(id int, direction string, opcode uint8, fin bool,
+	display []byte, injected bool, fullLength int, seq *atomic.Int64, total *atomic.Int64) {
+	bytesSoFar := int(total.Load())
+	p.Store.Complete(id, func(x *Record) {
+		x.Frames = append(x.Frames, Frame{
+			Seq:       int(seq.Add(1)),
+			At:        time.Now(),
+			Direction: direction,
+			Opcode:    opcode,
+			Fin:       fin,
+			Length:    fullLength,
+			Payload:   sanitizeBody(display),
+			Truncated: fullLength > wsPreviewBytes,
+			Injected:  injected,
+		})
+		if direction == "client" {
+			x.ReqSize = bytesSoFar
+		} else {
+			x.RespSize = bytesSoFar
+		}
+	})
 }
 
 // prefixCapture keeps at most limit bytes while still reporting the full

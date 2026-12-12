@@ -2,7 +2,6 @@ package capture
 
 import (
 	"bytes"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -66,6 +65,8 @@ type Proxy struct {
 
 	tools         toolState
 	filterPresets filterPresetState
+	clientCerts   clientCertState
+	wsFrames      wsFrameState
 	upstream      upstreamState
 	// The TUN device is owned by StartTUN/StopTUN; the config is editable
 	// independently from the GUI thread.
@@ -104,6 +105,9 @@ func NewProxy(addr string, store *Store) *Proxy {
 			ForceAttemptHTTP2: true,
 		},
 	}
+	// The callback reads the live certificate set, so a running proxy can
+	// install a pair without rebuilding the transport or its connection pool.
+	p.transport.TLSClientConfig = p.upstreamTLSConfig(false)
 	// A callback (not a reassigned field) keeps runtime changes race-free:
 	// http.Transport reads Proxy concurrently with in-flight RoundTrips.
 	p.transport.Proxy = p.upstreamProxyURL
@@ -121,7 +125,7 @@ func (p *Proxy) SetInsecureUpstream(skip bool) error {
 	if p.running.Load() {
 		return fmt.Errorf("代理已启动，无法修改上游 TLS 校验设置")
 	}
-	p.transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: skip}
+	p.transport.TLSClientConfig = p.upstreamTLSConfig(skip)
 	return nil
 }
 
@@ -247,14 +251,18 @@ func (p *Proxy) PACConfig() (SystemProxyConfig, bool) {
 }
 
 func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
-	// The PAC endpoint belongs to the proxy itself. In forward-proxy mode an
-	// absolute-form GET /proxy.pac is a genuine request to some origin and
-	// must reach the exchange pipeline instead of being shadowed here.
+	// Local control endpoints belong to the proxy itself, never to an origin.
+	// In forward-proxy mode an absolute-form GET on the same path is a real
+	// forward request and must reach the exchange pipeline instead.
 	if r.Method == http.MethodGet && !r.URL.IsAbs() && r.URL.Path == "/proxy.pac" {
 		if c, ok := p.PACConfig(); ok {
 			ServePAC(c)(w, r)
 			return
 		}
+	}
+	if IsOnboardingPath(r) {
+		p.serveOnboarding(w, r)
+		return
 	}
 	if r.Method == http.MethodConnect {
 		if p.shouldMITM(r.Host) {

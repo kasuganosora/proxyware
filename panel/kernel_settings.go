@@ -40,16 +40,17 @@ type upstreamDoc struct {
 // tunDoc is the TUN editor's shape: the kernel config omits empty fields for
 // portable exports, but the form must always show every field.
 type tunDoc struct {
-	Enabled   bool              `json:"enabled"`
-	Name      string            `json:"name"`
-	Address   string            `json:"address"`
-	MTU       int               `json:"mtu"`
-	DNS       []string          `json:"dns"`
-	Routes    []string          `json:"routes"`
-	Exclude   []string          `json:"exclude"`
-	Interface string            `json:"interface"`
-	Inbound   []capture.TUNRule `json:"inbound"`
-	Outbound  []capture.TUNRule `json:"outbound"`
+	Enabled   bool                  `json:"enabled"`
+	Name      string                `json:"name"`
+	Address   string                `json:"address"`
+	MTU       int                   `json:"mtu"`
+	DNS       []string              `json:"dns"`
+	Routes    []string              `json:"routes"`
+	Exclude   []string              `json:"exclude"`
+	Interface string                `json:"interface"`
+	Inbound   []capture.TUNRule     `json:"inbound"`
+	Outbound  []capture.TUNRule     `json:"outbound"`
+	UDP       *capture.TUNUDPConfig `json:"udp"`
 }
 
 // editorRules keeps an empty rule list as [] instead of null, so the JSON
@@ -113,7 +114,7 @@ func (c *Controller) openKernelEditor(mode string) {
 		doc = tunDoc{Enabled: t.Enabled, Name: t.Name, Address: t.Address,
 			MTU: t.MTU, DNS: editorStrings(t.DNS), Routes: editorStrings(t.Routes),
 			Exclude: editorStrings(t.Exclude), Interface: t.Interface,
-			Inbound: editorRules(t.Inbound), Outbound: editorRules(t.Outbound)}
+			Inbound: editorRules(t.Inbound), Outbound: editorRules(t.Outbound), UDP: t.UDP}
 		e.kernelEditorInfo.SetText("TUN 全局捕获 · 仅保存配置")
 	case "annotate":
 		r, ok := c.store.Get(c.selectedID())
@@ -204,7 +205,7 @@ func (c *Controller) saveKernelEditor() {
 			Enabled: doc.Enabled, Name: doc.Name, Address: doc.Address,
 			MTU: doc.MTU, DNS: cleanDocStrings(doc.DNS), Routes: cleanDocStrings(doc.Routes),
 			Exclude: cleanDocStrings(doc.Exclude), Interface: doc.Interface,
-			Inbound: doc.Inbound, Outbound: doc.Outbound,
+			Inbound: doc.Inbound, Outbound: doc.Outbound, UDP: doc.UDP,
 		}
 		if err := c.proxy.SetTUN(cfg); err != nil {
 			c.postMessage("TUN 配置未生效：" + err.Error())

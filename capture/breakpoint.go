@@ -21,6 +21,10 @@ const (
 	BreakRequest  BreakPhase = "request"
 	BreakResponse BreakPhase = "response"
 	BreakBoth     BreakPhase = "both"
+	// BreakFrame pauses an individual WebSocket frame after the upgrade.
+	// The operator edits the frame payload in the same paused view used by
+	// HTTP exchanges.
+	BreakFrame BreakPhase = "frame"
 )
 
 // BreakAction is what the operator chose for a paused exchange.
@@ -48,6 +52,10 @@ type BreakpointRule struct {
 	Body    string            `json:"body,omitempty"`
 	Regex   bool              `json:"regex,omitempty"`
 	Negate  bool              `json:"negate,omitempty"`
+	// Frame-phase selectors. Direction/Opcode are ignored for HTTP phases so
+	// existing breakpoint files keep their meaning.
+	Direction string `json:"direction,omitempty"`
+	Opcode    int    `json:"opcode,omitempty"`
 }
 
 func cloneBreakpointRule(r BreakpointRule) BreakpointRule {
@@ -64,11 +72,24 @@ func (r BreakpointRule) matchCondition() RuleMatch {
 
 func (r BreakpointRule) Validate() error {
 	switch r.Phase {
-	case BreakRequest, BreakResponse, BreakBoth:
+	case BreakRequest, BreakResponse, BreakBoth, BreakFrame:
 	default:
 		return fmt.Errorf("未知断点阶段 %q", r.Phase)
 	}
-	return r.matchCondition().validate()
+	if err := r.matchCondition().validate(); err != nil {
+		return err
+	}
+	if r.Phase == BreakFrame {
+		switch strings.ToLower(strings.TrimSpace(r.Direction)) {
+		case "", "both", "client", "server":
+		default:
+			return fmt.Errorf("帧断点方向 %q 无效", r.Direction)
+		}
+		if r.Opcode < 0 || r.Opcode > 15 {
+			return fmt.Errorf("帧断点 opcode %d 无效", r.Opcode)
+		}
+	}
+	return nil
 }
 
 // matches evaluates the phase and then reuses RuleMatch so a breakpoint and
@@ -76,6 +97,11 @@ func (r BreakpointRule) Validate() error {
 // captured preview of the phase being inspected.
 func (r BreakpointRule) matches(phase string, req *http.Request, body []byte) bool {
 	if !r.Enabled || (r.Phase != BreakBoth && string(r.Phase) != phase) {
+		return false
+	}
+	// "both" means the two HTTP halves, not "every phase": a WebSocket frame
+	// must only be paused by an explicit frame rule.
+	if phase == "frame" && r.Phase != BreakFrame {
 		return false
 	}
 	return r.matchCondition().matchesInput(ruleMatchInput{
@@ -434,12 +460,11 @@ func (m *BreakpointManager) Intercept(phase string, recordID int, req *http.Requ
 		m.mu.Unlock()
 		return BreakEdit{}, BreakContinue, ""
 	}
-	m.nextID++
-	id := fmt.Sprintf("pause-%d", m.nextID)
 	timeout := m.timeout
+	m.mu.Unlock() // pauseAndWait takes the lock again to publish the pending entry
 	body := append([]byte(nil), preview...)
 	info := PendingBreak{
-		ID: id, RuleID: matched.ID, RuleName: matched.Name,
+		RuleID: matched.ID, RuleName: matched.Name,
 		RecordID: recordID, Phase: phase, At: time.Now(),
 		Method: req.Method, URL: req.URL.String(), Body: string(body),
 	}
@@ -450,6 +475,23 @@ func (m *BreakpointManager) Intercept(phase string, recordID int, req *http.Requ
 		info.Reason = http.StatusText(resp.StatusCode)
 		info.Headers = flattenHeaders(resp.Header)
 	}
+	edit, action, timedOut := m.pauseAndWait(info, timeout)
+	name := matched.Name
+	if timedOut {
+		name += "（超时自动放行）"
+	}
+	return edit, action, name
+}
+
+// pauseAndWait publishes one pending exchange and blocks the calling proxy
+// goroutine until the operator resolves it or the timeout fires. Both HTTP
+// and WebSocket breakpoints share it, so the paused view, Resolve, Close and
+// the timeout semantics can never drift between phases.
+func (m *BreakpointManager) pauseAndWait(info PendingBreak, timeout time.Duration) (BreakEdit, BreakAction, bool) {
+	m.mu.Lock()
+	m.nextID++
+	id := fmt.Sprintf("pause-%d", m.nextID)
+	info.ID = id
 	p := &pendingBreak{info: info, result: make(chan breakResult, 1)}
 	m.pending[id] = p
 	m.mu.Unlock()
@@ -459,7 +501,10 @@ func (m *BreakpointManager) Intercept(phase string, recordID int, req *http.Requ
 	defer timer.Stop()
 	select {
 	case res := <-p.result:
-		return res.edit, res.action, matched.Name
+		if res.action != BreakDrop {
+			res.action = BreakContinue
+		}
+		return res.edit, res.action, false
 	case <-timer.C:
 		m.mu.Lock()
 		if _, ok := m.pending[id]; ok {
@@ -467,8 +512,69 @@ func (m *BreakpointManager) Intercept(phase string, recordID int, req *http.Requ
 			m.signal()
 		}
 		m.mu.Unlock()
-		return BreakEdit{}, BreakContinue, matched.Name + "（超时自动放行）"
+		return BreakEdit{}, BreakContinue, true
 	}
+}
+
+// hasFrameRule is a cheap pre-check so connections without frame breakpoints
+// never buffer a frame or take the manager's lock on the hot path.
+func (m *BreakpointManager) hasFrameRule() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for i := range m.rules {
+		if m.rules[i].Enabled && m.rules[i].Phase == BreakFrame {
+			return true
+		}
+	}
+	return false
+}
+
+// InterceptFrame pauses one WebSocket frame. The frame payload becomes the
+// editable body of the paused view; a dropped frame is never forwarded.
+func (m *BreakpointManager) InterceptFrame(recordID int, req *http.Request, payload []byte, direction string, opcode uint8) ([]byte, BreakAction, string) {
+	if m == nil {
+		return payload, BreakContinue, ""
+	}
+	m.mu.Lock()
+	var matched *BreakpointRule
+	for i := range m.rules {
+		r := m.rules[i]
+		if !r.matches("frame", req, payload) {
+			continue
+		}
+		d := strings.ToLower(strings.TrimSpace(r.Direction))
+		if d != "" && d != "both" && d != direction {
+			continue
+		}
+		if r.Opcode != 0 && r.Opcode != int(opcode) {
+			continue
+		}
+		matched = &r
+		break
+	}
+	closed, timeout := m.closed, m.timeout
+	m.mu.Unlock()
+	if matched == nil || closed {
+		return payload, BreakContinue, ""
+	}
+	info := PendingBreak{
+		RuleID: matched.ID, RuleName: matched.Name,
+		RecordID: recordID, Phase: "frame", At: time.Now(),
+		Method: "WS", URL: fmt.Sprintf("%s · %s · opcode %d", req.Host, direction, opcode),
+		Body: string(payload),
+	}
+	edit, action, timedOut := m.pauseAndWait(info, timeout)
+	name := matched.Name
+	if timedOut {
+		name += "（超时自动放行）"
+	}
+	if action == BreakDrop {
+		return payload, BreakDrop, name
+	}
+	if edit.BodyEdited {
+		return append([]byte(nil), edit.Body...), BreakContinue, name
+	}
+	return payload, BreakContinue, name
 }
 
 // applyRequestEdit mutates the outbound request after a pause. Only fields

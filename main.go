@@ -80,6 +80,9 @@ func main() {
 	insecureUpstream := flag.Bool("insecure-upstream", false, "跳过上游 TLS 证书校验（自签源站）")
 	upstreamURL := flag.String("upstream", "", "设置上游 / 外部代理（http://、https://、socks5://user:pass@host:port）")
 	upstreamBypass := flag.String("upstream-bypass", "", "配合 -upstream：绕过上游直连的主机（逗号分隔，支持 *.example.com）")
+	clientCerts := flag.String("client-certs", "", "mTLS 客户端证书 JSON 数组：[{\"host\":\"*.example.com\",\"cert_file\":\"...\",\"key_file\":\"...\"}]")
+	wsInject := flag.String("ws-inject", "", "WebSocket 帧注入规则 JSON 数组：[{\"host\":\"example.com\",\"direction\":\"client\",\"payload\":\"hi\",\"once\":true}]")
+	wsSend := flag.String("ws-send", "", "向已建立的 WebSocket 会话注入一帧：会话ID:方向:内容（方向 client/server）")
 	proxyStatus := flag.Bool("proxy-status", false, "配合 -check：打印代理工作状态（监听、上游链路、TUN、可达性、PAC）")
 	tunEnable := flag.Bool("tun", false, "启用 TUN 全局捕获模式（需管理员权限；路由命令见 -tun-guide）")
 	tunName := flag.String("tun-name", "", "配合 -tun：虚拟接口名（macOS 由内核分配，仅作对照）")
@@ -91,6 +94,8 @@ func main() {
 	tunInterface := flag.String("tun-interface", "", "配合 -tun：物理出口接口名（默认自动探测）")
 	tunInbound := flag.String("tun-inbound", "", "配合 -tun：进站规则 JSON 数组（action=capture/direct/block，hosts/ports 可选）")
 	tunOutbound := flag.String("tun-outbound", "", "配合 -tun：出站规则 JSON 数组（action=direct/block，hosts/ports 可选）")
+	tunUDP := flag.String("tun-udp", "", "配合 -tun：UDP/DNS 配置 JSON，如 {\"enabled\":true,\"dns\":true,\"forward\":true,\"block_quic\":false}")
+	tunUDPResolvers := flag.String("tun-udp-resolvers", "", "配合 -tun-udp：DNS 解析器 IPv4，逗号分隔（默认读系统 resolv.conf）")
 	tunGuide := flag.Bool("tun-guide", false, "打印 TUN 全局捕获的路由配置命令（不修改系统设置）")
 	rulesFile := flag.String("rules", "", "规则 JSON 文件路径（启用持久化）")
 	breakpointsFile := flag.String("breakpoints", "", "断点规则 JSON 文件路径")
@@ -100,6 +105,7 @@ func main() {
 
 	headless := flag.Bool("headless", false, "无图形界面：仅启动代理并等待 Ctrl+C（跨平台可用）")
 	systemGuide := flag.Bool("system-proxy-guide", false, "打印系统代理 / PAC 配置命令")
+	setupGuide := flag.Bool("setup-guide", false, "打印其它设备接入地址、CA 下载页与 PAC 地址")
 	applySystem := flag.Bool("apply-system-proxy", false, "显式修改系统代理设置（需管理员权限）")
 	restoreSystem := flag.Bool("restore-system-proxy", false, "关闭先前设置的系统代理后退出")
 	flag.Parse()
@@ -134,6 +140,7 @@ func main() {
 			Name: *tunName, Address: *tunAddress, MTU: *tunMTU,
 			Routes: *tunRoutes, DNS: *tunDNS, Exclude: *tunExclude,
 			Interface: *tunInterface, Inbound: *tunInbound, Outbound: *tunOutbound,
+			UDP: *tunUDP, UDPResolvers: *tunUDPResolvers,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "TUN 引导配置无效：%v\n", err)
@@ -192,6 +199,8 @@ func main() {
 		InsecureUpstream: *insecureUpstream,
 		UpstreamURL:      *upstreamURL,
 		UpstreamBypass:   *upstreamBypass,
+		ClientCerts:      *clientCerts,
+		WSInjects:        *wsInject,
 		RulesFile:        *rulesFile,
 		BreakpointsFile:  *breakpointsFile,
 		BreakTimeout:     *breakTimeout,
@@ -215,6 +224,8 @@ func main() {
 		TUNInterface:     *tunInterface,
 		TUNInbound:       *tunInbound,
 		TUNOutbound:      *tunOutbound,
+		TUNUDP:           *tunUDP,
+		TUNUDPResolvers:  *tunUDPResolvers,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "代理配置失败：%v\n", err)
 		os.Exit(1)
@@ -251,6 +262,10 @@ func main() {
 	}
 	// Serving a PAC file is read-only and harmless, so it is always on.
 	proxy.EnablePAC(sysCfg)
+	if *setupGuide {
+		fmt.Print(capture.OnboardingGuide(proxy.OnboardingInfo()))
+		return
+	}
 	if *caPEM != "" {
 		ca := proxy.CA()
 		if ca == nil {
@@ -262,6 +277,12 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("CA 证书已写入 %s\n", *caPEM)
+	}
+	if *wsSend != "" {
+		if err := sendWSFrameFlag(proxy, *wsSend); err != nil {
+			fmt.Fprintf(os.Stderr, "-ws-send 失败：%v\n", err)
+			os.Exit(1)
+		}
 	}
 	if *applySystem {
 		fmt.Print(capture.SystemProxyGuide(sysCfg))
@@ -412,8 +433,12 @@ type proxyOptions struct {
 	InsecureUpstream bool
 	// UpstreamURL / UpstreamBypass configure an external proxy chain. An
 	// empty URL leaves whatever -import-config installed untouched.
-	UpstreamURL     string
-	UpstreamBypass  string
+	UpstreamURL    string
+	UpstreamBypass string
+	// ClientCerts is a JSON array of mTLS host/path pairs.
+	ClientCerts string
+	// WSInjects is a JSON array of declarative frame injection rules.
+	WSInjects       string
 	RulesFile       string
 	BreakpointsFile string
 	BreakTimeout    time.Duration
@@ -432,16 +457,18 @@ type proxyOptions struct {
 	ThrottleRate    int
 	// TUN global capture. Only the flags the operator actually set override
 	// the platform defaults / a config set imported with -import-config.
-	TUN          bool
-	TUNName      string
-	TUNAddress   string
-	TUNMTU       int
-	TUNRoutes    string
-	TUNDNS       string
-	TUNExclude   string
-	TUNInterface string
-	TUNInbound   string
-	TUNOutbound  string
+	TUN             bool
+	TUNName         string
+	TUNAddress      string
+	TUNMTU          int
+	TUNRoutes       string
+	TUNDNS          string
+	TUNExclude      string
+	TUNInterface    string
+	TUNInbound      string
+	TUNOutbound     string
+	TUNUDP          string
+	TUNUDPResolvers string
 }
 
 // tunFlagSet is the raw flag subset shared by -tun-guide and configureProxy,
@@ -452,6 +479,7 @@ type tunFlagSet struct {
 	Routes, DNS, Exclude string
 	Interface            string
 	Inbound, Outbound    string
+	UDP, UDPResolvers    string
 }
 
 // tunConfigFromFlags builds a TUNConfig from CLI text. Rules are JSON arrays
@@ -492,6 +520,19 @@ func tunConfigFromFlags(base capture.TUNConfig, enabled bool, f tunFlagSet) (cap
 	if outbound != nil {
 		base.Outbound = outbound
 	}
+	if f.UDP != "" {
+		var udp capture.TUNUDPConfig
+		if err := json.Unmarshal([]byte(f.UDP), &udp); err != nil {
+			return base, fmt.Errorf("UDP 配置无效: %w", err)
+		}
+		base.UDP = &udp
+	}
+	if f.UDPResolvers != "" {
+		if base.UDP == nil {
+			base.UDP = &capture.TUNUDPConfig{Enabled: true}
+		}
+		base.UDP.Resolvers = splitList(f.UDPResolvers)
+	}
 	base.Enabled = enabled
 	return base, nil
 }
@@ -512,6 +553,7 @@ func tunFlagsFromOptions(o proxyOptions) tunFlagSet {
 		Name: o.TUNName, Address: o.TUNAddress, MTU: o.TUNMTU,
 		Routes: o.TUNRoutes, DNS: o.TUNDNS, Exclude: o.TUNExclude,
 		Interface: o.TUNInterface, Inbound: o.TUNInbound, Outbound: o.TUNOutbound,
+		UDP: o.TUNUDP, UDPResolvers: o.TUNUDPResolvers,
 	}
 }
 
@@ -528,6 +570,24 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 			Bypass:  splitList(o.UpstreamBypass),
 		}); err != nil {
 			return fmt.Errorf("设置上游代理失败: %w", err)
+		}
+	}
+	if o.ClientCerts != "" {
+		var rules []capture.ClientCertRule
+		if err := json.Unmarshal([]byte(o.ClientCerts), &rules); err != nil {
+			return fmt.Errorf("解析 -client-certs 失败: %w", err)
+		}
+		if err := p.SetClientCerts(rules); err != nil {
+			return fmt.Errorf("设置客户端证书失败: %w", err)
+		}
+	}
+	if o.WSInjects != "" {
+		var rules []capture.WSFrameRule
+		if err := json.Unmarshal([]byte(o.WSInjects), &rules); err != nil {
+			return fmt.Errorf("解析 -ws-inject 失败: %w", err)
+		}
+		if err := p.SetWSFrameRules(rules); err != nil {
+			return fmt.Errorf("设置 WS 注入规则失败: %w", err)
 		}
 	}
 	if o.RulesFile != "" {
@@ -590,7 +650,8 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 	}
 	if o.TUN || o.TUNName != "" || o.TUNAddress != "" || o.TUNMTU > 0 ||
 		o.TUNRoutes != "" || o.TUNDNS != "" || o.TUNExclude != "" ||
-		o.TUNInterface != "" || o.TUNInbound != "" || o.TUNOutbound != "" {
+		o.TUNInterface != "" || o.TUNInbound != "" || o.TUNOutbound != "" ||
+		o.TUNUDP != "" || o.TUNUDPResolvers != "" {
 		// Keep an imported (possibly disabled) config as the base: replacing
 		// it with platform defaults would silently drop its exclusions,
 		// interface and rule lists when a single flag is used to override it.
@@ -603,6 +664,24 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 			return fmt.Errorf("设置 TUN 失败: %w", err)
 		}
 	}
+	return nil
+}
+
+// sendWSFrameFlag parses "id:direction:payload". The payload may contain
+// colons, so only the first two separators are significant.
+func sendWSFrameFlag(p *capture.Proxy, raw string) error {
+	parts := strings.SplitN(raw, ":", 3)
+	if len(parts) != 3 {
+		return fmt.Errorf("格式应为 会话ID:方向:内容")
+	}
+	id, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil {
+		return fmt.Errorf("会话 ID 无效: %w", err)
+	}
+	if err := p.InjectWSFrame(id, parts[1], parts[2]); err != nil {
+		return err
+	}
+	fmt.Printf("已排队注入 WS 帧到 #%d\n", id)
 	return nil
 }
 
@@ -722,6 +801,11 @@ func printProxyStatus(p *capture.Proxy) {
 		fmt.Printf("上游绕过：%d 个主机\n", n)
 	}
 	fmt.Printf("PAC 服务：%s\n", map[bool]string{true: "已开启", false: "未开启"}[s.PAC])
+	onboard := p.OnboardingInfo()
+	fmt.Printf("设备接入：%s · CA %s\n", onboard.GuideURL,
+		map[bool]string{true: "可下载", false: "未启用解密"}[onboard.MITMEnabled])
+	fmt.Printf("客户端证书：%d 个 mTLS 主机规则 · 命中 %d 次\n", s.ClientCerts, s.ClientCertsMatched)
+	fmt.Printf("WebSocket 帧注入规则：%d 条\n", s.WSFrameRules)
 	// TUN is optional: print its state, the device name and packet counters
 	// without probing or opening anything in -check mode.
 	rt := p.TUNStatus()
@@ -735,6 +819,9 @@ func printProxyStatus(p *capture.Proxy) {
 	}
 	fmt.Printf("TUN 计数：收 %d 包 / 发 %d 包 · 连接 %d · 丢弃 %d\n",
 		s.TUNStats.PacketsIn, s.TUNStats.PacketsOut, s.TUNStats.Connections, s.TUNStats.Dropped)
+	fmt.Printf("TUN UDP：收 %d / 发 %d · DNS %d · 丢弃 %d · QUIC 阻断 %d\n",
+		s.TUNStats.UDPPacketsIn, s.TUNStats.UDPPacketsOut, s.TUNStats.DNSQueries,
+		s.TUNStats.UDPDropped, s.TUNStats.QUICBlocked)
 	if s.TUN.Enabled {
 		egress := s.TUNEgress
 		if egress == "" {

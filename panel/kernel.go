@@ -157,9 +157,13 @@ func kernelDiagnostics(r *capture.Record, request bool) string {
 	if len(r.Frames) > 0 && !request {
 		fmt.Fprintf(&b, "\n── WebSocket 帧 (%d) ──\n", len(r.Frames))
 		for _, f := range r.Frames {
-			fmt.Fprintf(&b, "#%-2d %-6s %-5s fin=%v %5dB  %s\n",
+			mark := ""
+			if f.Injected {
+				mark = " [注入]"
+			}
+			fmt.Fprintf(&b, "#%-2d %-6s %-5s fin=%v %5dB  %s%s\n",
 				f.Seq, f.Direction, frameOpcode(f.Opcode), f.Fin, f.Length,
-				shorten(f.Payload, 48))
+				shorten(f.Payload, 48), mark)
 		}
 	}
 	return b.String()
@@ -349,6 +353,8 @@ func (c *Controller) refreshKernelViews() {
 		syncRowSelection(e.pausedTable, idx)
 		e.pausedInfo.SetText(fmt.Sprintf("暂停 %d 个 · 选中 %s · 编辑后放行或丢弃",
 			len(pending), shorten(selected, 14)))
+	case "ws":
+		c.refreshWSInjectView()
 	}
 }
 

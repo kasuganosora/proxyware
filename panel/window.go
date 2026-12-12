@@ -986,6 +986,8 @@ func (c *Controller) CopyProxySetup() {
 	} else {
 		b.WriteString("\nPAC 未启用\n")
 	}
+	onboard := c.proxy.OnboardingInfo()
+	fmt.Fprintf(&b, "\n%s", capture.OnboardingGuide(onboard))
 	if ca := c.proxy.CA(); ca != nil {
 		b.WriteString("\n" + ca.InstallGuide())
 	} else {
@@ -1682,6 +1684,8 @@ func (c *Controller) updateTabs() {
 		c.hintText.SetText("规则：点选行后启用 / 停用")
 	case "paused":
 		c.hintText.SetText("暂停：编辑文本 → 放行 / 丢弃")
+	case "ws":
+		c.hintText.SetText("WS：选会话 → 输入内容 → 发送")
 	default:
 		// At 2x DPI only half of the logical hint width is usable by the
 		// text shaper; a longer key list was clipped mid-word in real frames.
@@ -1960,6 +1964,9 @@ func (c *Controller) updateDetail() {
 		case "paused":
 			c.metaText.SetText("在线断点 · 暂停的请求")
 			c.metricsText.SetText("放行前可改方法 / URL / 请求头 / 请求体")
+		case "ws":
+			c.metaText.SetText("WebSocket 帧注入 · 声明式规则")
+			c.metricsText.SetText("发送框作用于选中会话 · 规则随配置集导出")
 		}
 		c.metaText.SetColor(textMain)
 		c.refreshExtras()

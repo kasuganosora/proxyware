@@ -198,7 +198,9 @@ var boundaryContract = []string{
 	"UpstreamConfig", "SetUpstream", "Upstream", "ProbeUpstream", "Status",
 	"TUNConfig", "DefaultTUNConfig", "SetTUN", "TUN", "StartTUN", "StopTUN",
 	"ProbeTUN", "TUNStatus", "TUNStatusLabel", "TUNGuide", "TUNSupported",
-	"TUNRule", "TUNRuleActions", "TUNExclusionsFor",
+	"TUNRule", "TUNRuleActions", "TUNExclusionsFor", "TUNUDPConfig",
+	"OnboardingInfo", "OnboardingGuide", "ClientCertRule", "SetClientCerts", "ClientCerts",
+	"WSFrameRule", "SetWSFrameRules", "WSFrameRules", "InjectWSFrame",
 }
 
 func TestKernelBoundaryContractIsWiredAndTested(t *testing.T) {

@@ -104,7 +104,8 @@ func renderKernelFrame(t *testing.T, view, path string) {
 		name string
 		w    widget.Widget
 	}
-	if view == "rules" {
+	switch view {
+	case "rules":
 		checks = []struct {
 			name string
 			w    widget.Widget
@@ -114,7 +115,20 @@ func renderKernelFrame(t *testing.T, view, path string) {
 			{"ruleToggle", c.ex.ruleToggle},
 			{"ruleDelete", c.ex.ruleDelete},
 		}
-	} else {
+	case "ws":
+		checks = []struct {
+			name string
+			w    widget.Widget
+		}{
+			{"wsInfo", c.ex.wsInfo},
+			{"wsRulesTable", c.ex.wsRulesTable},
+			{"wsPayload", c.ex.wsPayload},
+			{"wsDirection", c.ex.wsDirection},
+			{"wsSend", c.ex.wsSend},
+			{"wsRuleSave", c.ex.wsRuleSave},
+			{"wsRuleDelete", c.ex.wsRuleDelete},
+		}
+	default:
 		checks = []struct {
 			name string
 			w    widget.Widget
@@ -153,6 +167,27 @@ func renderKernelFrame(t *testing.T, view, path string) {
 				a.X, a.Width, b.X)
 		}
 	}
+	if view == "ws" {
+		field := env.tree.Get(c.ex.wsPayload.ElementID()).Layout().Bounds
+		dir := env.tree.Get(c.ex.wsDirection.ElementID()).Layout().Bounds
+		if dir.X < field.X+field.Width {
+			t.Errorf("WS payload and direction overlap: field %.0f+%.0f, direction at %.0f",
+				field.X, field.Width, dir.X)
+		}
+		table := env.tree.Get(c.ex.wsRulesTable.ElementID()).Layout().Bounds
+		if dir.X+dir.Width > table.X+table.Width {
+			t.Errorf("WS direction button overflows the detail column")
+		}
+		prev := env.tree.Get(c.ex.wsSend.ElementID()).Layout().Bounds
+		for _, w := range []*widget.Button{c.ex.wsRuleSave, c.ex.wsRuleDelete} {
+			b := env.tree.Get(w.ElementID()).Layout().Bounds
+			if b.X < prev.X+prev.Width {
+				t.Errorf("WS action buttons overlap: previous %.0f+%.0f, next at %.0f",
+					prev.X, prev.Width, b.X)
+			}
+			prev = b
+		}
+	}
 
 	env.renderFrames(root, 3)
 	img, err := env.screenshot()
@@ -174,4 +209,8 @@ func TestWindowRulesFrame(t *testing.T) {
 
 func TestWindowPausedFrame(t *testing.T) {
 	renderKernelFrame(t, "paused", "/tmp/proxyware_paused.png")
+}
+
+func TestWindowWSFrame(t *testing.T) {
+	renderKernelFrame(t, "ws", "/tmp/proxyware_ws.png")
 }

@@ -123,6 +123,19 @@ type extras struct {
 	// must never replace a streaming body with a truncated preview.
 	pausedEditorOriginal string
 
+	// WS frame injection: one live-session send box plus the declarative
+	// rules that also round-trip through config sets.
+	wsRulesTable *widget.Table
+	wsInfo       *widget.Text
+	wsPayload    *widget.Input
+	wsDirection  *widget.Button
+	wsSend       *widget.Button
+	wsRuleSave   *widget.Button
+	wsRuleDelete *widget.Button
+	wsRuleIDs    []string
+	wsRulePick   int
+	wsDir        string // "client" | "server"
+
 	all []widget.Widget
 
 	sortKey    string
@@ -147,9 +160,10 @@ func (c *Controller) initExtras(parent appendable) {
 	// numeric sort is the single source of that order.
 	e := &extras{splitRatio: 0.48, sortKey: "id", sortDesc: false}
 
-	// Ten tabs must fit the detail column. Tabs owns its header padding now,
-	// so no cloned Config is needed: 5.5pt keeps the ten headers inside the
-	// ~484pt detail width (see the real-frame tab budget guards).
+	// Eleven tabs must fit the detail column. Tabs owns its header padding
+	// now, so no cloned Config is needed: 5.5pt keeps the headers inside the
+	// ~484pt detail width (see the real-frame tab budget guards). The WS tab
+	// uses a two-glyph Latin label so it costs less than a Chinese caption.
 	e.viewTabs = widget.NewTabs(tree, []widget.TabPanel{
 		{Value: "text", Label: "Text"},
 		{Value: "hex", Label: "Hex"},
@@ -161,6 +175,7 @@ func (c *Controller) initExtras(parent appendable) {
 		{Value: "paused", Label: "暂停"},
 		{Value: "code", Label: "代码"},
 		{Value: "waterfall", Label: "时序"},
+		{Value: "ws", Label: "WS"},
 	}, cfg)
 	// Font size and tab padding come from applyChromeTypography(), the one
 	// place that owns the dense-chrome caption scale.
@@ -417,6 +432,38 @@ func (c *Controller) initExtras(parent appendable) {
 	e.pausedDrop = widget.NewButton(tree, "丢弃", cfg)
 	e.pausedDrop.OnClick(func() { c.resolveSelectedPending(capture.BreakDrop) })
 
+	// --- WS frame injection ---
+	e.wsDir = "client"
+	e.wsRulePick = -1
+	e.wsRulesTable = widget.NewTable(tree, []widget.TableColumn{
+		{ColKey: "name", Title: "名称", Width: 100, Ellipsis: true},
+		{ColKey: "host", Title: "主机", Width: 118, Ellipsis: true},
+		{ColKey: "dir", Title: "方向", Width: 66},
+		{ColKey: "payload", Title: "内容", Width: 0, Ellipsis: true},
+	}, &rulesCfg)
+	e.wsRulesTable.SetRowHeight(28)
+	e.wsRulesTable.SetStripe(true)
+	e.wsRulesTable.SetHover(true)
+	e.wsRulesTable.OnRowClick(func(ctx widget.RowEventContext) {
+		if ctx.RowIndex < 0 || ctx.RowIndex >= len(e.wsRuleIDs) {
+			return
+		}
+		e.wsRulePick = ctx.RowIndex
+	})
+	e.wsInfo = widget.NewText(tree, "", cfg)
+	e.wsInfo.SetFontSize(12)
+	e.wsInfo.SetColor(textMuted)
+	e.wsPayload = widget.NewInput(tree, cfg)
+	e.wsPayload.SetPlaceholder("要注入的帧内容")
+	e.wsDirection = widget.NewButton(tree, "方向：客户端", cfg)
+	e.wsDirection.OnClick(func() { c.toggleWSDirection() })
+	e.wsSend = widget.NewButton(tree, "发送到会话", cfg)
+	e.wsSend.OnClick(func() { c.sendWSFrameFromGUI() })
+	e.wsRuleSave = widget.NewButton(tree, "存为规则", cfg)
+	e.wsRuleSave.OnClick(func() { c.saveWSFrameRuleFromGUI() })
+	e.wsRuleDelete = widget.NewButton(tree, "删除规则", cfg)
+	e.wsRuleDelete.OnClick(func() { c.deleteWSFrameRuleFromGUI() })
+
 	e.all = []widget.Widget{
 		e.viewTabs, e.diff, e.plot, e.statsText, e.hostTree, e.hostInfo,
 		e.reportCSVBtn, e.reportMDBtn, e.importHARBtn, e.deleteFilteredBtn,
@@ -434,6 +481,8 @@ func (c *Controller) initExtras(parent appendable) {
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
 		e.breakRulesBtn,
 		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop,
+		e.wsRulesTable, e.wsInfo, e.wsPayload, e.wsDirection,
+		e.wsSend, e.wsRuleSave, e.wsRuleDelete,
 	}
 	for _, w := range e.all {
 		absolute(w)
@@ -1107,7 +1156,9 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.rulesTable, e.rulesInfo, e.ruleToggle, e.ruleDelete,
 		e.ruleEdit, e.ruleNew, e.ruleEditor, e.ruleEditorInfo, e.ruleSave, e.ruleCancel,
 		e.breakRulesBtn,
-		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop)
+		e.pausedTable, e.pausedInfo, e.pausedEditor, e.pausedContinue, e.pausedDrop,
+		e.wsRulesTable, e.wsInfo, e.wsPayload, e.wsDirection,
+		e.wsSend, e.wsRuleSave, e.wsRuleDelete)
 	if c.findBarActive() {
 		c.placeFindBar(dx+dw-findW, detailY-paneTabH, findW)
 	}
@@ -1239,6 +1290,22 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.pausedContinue, dx, detailY+detailH-36, 96, 30)
 		c.set(e.pausedDrop, dx+104, detailY+detailH-36, 96, 30)
 		c.set(e.breakRulesBtn, dx+208, detailY+detailH-36, 104, 30)
+	case "ws":
+		tableH := detailH * 0.38
+		if tableH < 90 {
+			tableH = 90
+		}
+		c.set(e.wsInfo, dx, detailY, dw, 22)
+		c.set(e.wsRulesTable, dx, detailY+28, dw, tableH)
+		fieldY := detailY + 28 + tableH + 8
+		if maxY := detailY + detailH - 74; fieldY > maxY {
+			fieldY = maxY
+		}
+		c.set(e.wsPayload, dx, fieldY, dw-132, 30)
+		c.set(e.wsDirection, dx+dw-124, fieldY, 124, 30)
+		c.set(e.wsSend, dx, detailY+detailH-36, 104, 30)
+		c.set(e.wsRuleSave, dx+112, detailY+detailH-36, 96, 30)
+		c.set(e.wsRuleDelete, dx+216, detailY+detailH-36, 96, 30)
 	}
 }
 
@@ -1387,7 +1454,7 @@ func (c *Controller) showToast(msg string) {
 // place() and updateDetail() cannot disagree about which surface is active.
 func (c *Controller) extraViewsActive() bool {
 	switch c.view {
-	case "diff", "stats", "hosts", "rules", "paused", "code", "waterfall":
+	case "diff", "stats", "hosts", "rules", "paused", "code", "waterfall", "ws":
 		return true
 	}
 	return false
