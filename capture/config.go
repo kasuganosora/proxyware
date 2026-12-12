@@ -60,6 +60,9 @@ type ProxyConfig struct {
 	// Upstream is the external proxy chain. A nil pointer means "unset", so
 	// loading a v1 preset never clears a chain configured by -upstream.
 	Upstream *UpstreamConfig `json:"upstream,omitempty"`
+	// TUN is the global-capture device config. Like Upstream, nil means
+	// "unset": a v1 preset never disables a device configured by -tun.
+	TUN *TUNConfig `json:"tun,omitempty"`
 }
 
 // filterPresetState is guarded separately from the other proxy settings:
@@ -128,6 +131,8 @@ func (p *Proxy) Config() ProxyConfig {
 	}
 	up := p.Upstream()
 	cfg.Upstream = &up
+	tun := p.TUN()
+	cfg.TUN = &tun
 	return cfg
 }
 
@@ -159,6 +164,11 @@ func (p *Proxy) ApplyConfig(cfg ProxyConfig) error {
 			return fmt.Errorf("配置集上游代理无效: %w", err)
 		}
 	}
+	if cfg.TUN != nil {
+		if err := cfg.TUN.Normalised().Validate(); err != nil {
+			return fmt.Errorf("配置集 TUN 无效: %w", err)
+		}
+	}
 	return p.applyConfigValidated(cfg, p.Config())
 }
 
@@ -184,6 +194,11 @@ func (p *Proxy) applyConfigValidated(cfg, prev ProxyConfig) error {
 			return fmt.Errorf("配置集上游代理写入失败: %w", p.restoreConfig(prev, err))
 		}
 	}
+	if cfg.TUN != nil {
+		if err := p.SetTUN(*cfg.TUN); err != nil {
+			return fmt.Errorf("配置集 TUN 写入失败: %w", p.restoreConfig(prev, err))
+		}
+	}
 	return nil
 }
 
@@ -199,6 +214,9 @@ func (p *Proxy) restoreConfig(prev ProxyConfig, cause error) error {
 	_ = p.SetFilterPresets(prev.Filters)
 	if prev.Upstream != nil {
 		_ = p.SetUpstream(*prev.Upstream)
+	}
+	if prev.TUN != nil {
+		_ = p.SetTUN(*prev.TUN)
 	}
 	return cause
 }

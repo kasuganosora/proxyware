@@ -45,7 +45,7 @@ func main() {
 	filterPreset := flag.String("filter-preset", "", "配合 -check：按配置集里的筛选预设名称筛选会话")
 	pinID := flag.Int("pin", 0, "配合 -check：置顶指定 #ID，清空 / 裁剪时保留")
 	unpinID := flag.Int("unpin", 0, "配合 -check：取消指定 #ID 的置顶")
-	importConfig := flag.String("import-config", "", "启动时加载配置集（规则/断点/解密范围/节流/工具/上游代理）")
+	importConfig := flag.String("import-config", "", "启动时加载配置集（规则/断点/解密范围/节流/工具/上游代理/TUN）")
 	exportConfig := flag.String("export-config", "", "把当前配置集导出为 JSON 文件")
 	noCaching := flag.Bool("no-caching", false, "网络工具：移除条件请求与缓存头，强制不缓存")
 	blockCookies := flag.Bool("block-cookies", false, "网络工具：移除请求 Cookie 与响应 Set-Cookie")
@@ -61,7 +61,7 @@ func main() {
 	importHAR := flag.String("import-har", "", "启动时导入 HAR 1.2 文件")
 	reportCSV := flag.String("report-csv", "", "配合 -check：导出 CSV 会话表")
 	reportMD := flag.String("report-md", "", "配合 -check：导出 Markdown 抓包报告")
-	checkFilter := flag.String("filter", "", "配合 -check：按结构化查询筛选会话（如 status:4 host:api type:json protocol:h2 tag:重点 flag:mitm/compose client:127 rule:map bp:request tool:cookie header:x-trace cookie:sid）")
+	checkFilter := flag.String("filter", "", "配合 -check：按结构化查询筛选会话（如 status:4 host:api type:json protocol:h2 tag:重点 flag:mitm/compose/tun client:127 rule:map bp:request tool:cookie header:x-trace cookie:sid）")
 	checkDiff := flag.String("diff", "", "配合 -check：打印两个会话 #ID 的结构化差异（如 1,2）")
 	checkDelete := flag.String("delete-matching", "", "配合 -check：按结构化查询删除会话")
 	checkFlush := flag.Bool("flush-autosave", false, "配合 -check：立即写出自动保存快照")
@@ -79,7 +79,14 @@ func main() {
 	insecureUpstream := flag.Bool("insecure-upstream", false, "跳过上游 TLS 证书校验（自签源站）")
 	upstreamURL := flag.String("upstream", "", "设置上游 / 外部代理（http://、https://、socks5://user:pass@host:port）")
 	upstreamBypass := flag.String("upstream-bypass", "", "配合 -upstream：绕过上游直连的主机（逗号分隔，支持 *.example.com）")
-	proxyStatus := flag.Bool("proxy-status", false, "配合 -check：打印代理工作状态（监听、上游链路、可达性、PAC）")
+	proxyStatus := flag.Bool("proxy-status", false, "配合 -check：打印代理工作状态（监听、上游链路、TUN、可达性、PAC）")
+	tunEnable := flag.Bool("tun", false, "启用 TUN 全局捕获模式（需管理员权限；路由命令见 -tun-guide）")
+	tunName := flag.String("tun-name", "", "配合 -tun：虚拟接口名（macOS 由内核分配，仅作对照）")
+	tunAddress := flag.String("tun-address", "", "配合 -tun：虚拟接口 IPv4 CIDR（默认 198.18.0.1/16）")
+	tunMTU := flag.Int("tun-mtu", 0, "配合 -tun：虚拟接口 MTU（默认 1500）")
+	tunRoutes := flag.String("tun-routes", "", "配合 -tun：路由 CIDR 列表，逗号分隔（默认接管默认路由）")
+	tunDNS := flag.String("tun-dns", "", "配合 -tun：引导里显示的 DNS，逗号分隔")
+	tunGuide := flag.Bool("tun-guide", false, "打印 TUN 全局捕获的路由配置命令（不修改系统设置）")
 	rulesFile := flag.String("rules", "", "规则 JSON 文件路径（启用持久化）")
 	breakpointsFile := flag.String("breakpoints", "", "断点规则 JSON 文件路径")
 	breakTimeout := flag.Duration("breakpoint-timeout", 30*time.Second,
@@ -114,9 +121,14 @@ func main() {
 		return
 	}
 
-	// The guide is a read-only query. It must return before any listener or
-	// GUI is created: otherwise it reserves the proxy port, fails when that
-	// port is in use, and then blocks forever on the Metal run loop.
+	// Both guides are read-only queries. They must return before any listener
+	// or GUI is created: otherwise they reserve the proxy port, fail when that
+	// port is in use, and then block forever on the Metal run loop.
+	if *tunGuide {
+		fmt.Print(capture.TUNGuide(tunConfigFromFlags(capture.DefaultTUNConfig(), false,
+			*tunName, *tunAddress, *tunMTU, *tunRoutes, *tunDNS)))
+		return
+	}
 	if *systemGuide && !*applySystem {
 		if err := printSystemProxyGuide(*addr); err != nil {
 			fmt.Fprintf(os.Stderr, "系统代理配置无效：%v\n", err)
@@ -178,6 +190,12 @@ func main() {
 		ThrottlePreset:   throttlePresetValue,
 		ThrottleLatency:  time.Duration(*throttleLatency) * time.Millisecond,
 		ThrottleRate:     *throttleRate,
+		TUN:              *tunEnable,
+		TUNName:          *tunName,
+		TUNAddress:       *tunAddress,
+		TUNMTU:           *tunMTU,
+		TUNRoutes:        *tunRoutes,
+		TUNDNS:           *tunDNS,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "代理配置失败：%v\n", err)
 		os.Exit(1)
@@ -187,6 +205,17 @@ func main() {
 		os.Exit(1)
 	}
 	defer proxy.Stop()
+	// The device is a process-owned resource. Routes are never installed by
+	// this program, so closing it on exit leaves the routing table untouched.
+	if *tunEnable {
+		if err := proxy.StartTUN(); err != nil {
+			fmt.Fprintf(os.Stderr, "TUN 全局捕获启动失败：%v\n", err)
+			os.Exit(1)
+		}
+		defer proxy.StopTUN()
+		fmt.Printf("TUN 全局捕获已启动：%s\n", proxy.TUNStatus().Name)
+		fmt.Println("路由未自动修改；执行 -tun-guide 查看需手动添加的命令。")
+	}
 
 	if *exportConfig != "" {
 		if err := proxy.ExportConfig(*exportConfig); err != nil {
@@ -382,6 +411,37 @@ type proxyOptions struct {
 	ThrottlePreset  string
 	ThrottleLatency time.Duration
 	ThrottleRate    int
+	// TUN global capture. Only the flags the operator actually set override
+	// the platform defaults / a config set imported with -import-config.
+	TUN        bool
+	TUNName    string
+	TUNAddress string
+	TUNMTU     int
+	TUNRoutes  string
+	TUNDNS     string
+}
+
+// tunConfigFromFlags is shared by the guide and configureProxy, so the
+// printed commands always describe the configuration that would be applied.
+func tunConfigFromFlags(base capture.TUNConfig, enabled bool,
+	name, address string, mtu int, routes, dns string) capture.TUNConfig {
+	if name != "" {
+		base.Name = name
+	}
+	if address != "" {
+		base.Address = address
+	}
+	if mtu > 0 {
+		base.MTU = mtu
+	}
+	if routes != "" {
+		base.Routes = splitList(routes)
+	}
+	if dns != "" {
+		base.DNS = splitList(dns)
+	}
+	base.Enabled = enabled
+	return base
 }
 
 func configureProxy(p *capture.Proxy, o proxyOptions) error {
@@ -455,6 +515,18 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 		}
 		if err := p.SetThrottle(t); err != nil {
 			return err
+		}
+	}
+	if o.TUN || o.TUNName != "" || o.TUNAddress != "" || o.TUNMTU > 0 ||
+		o.TUNRoutes != "" || o.TUNDNS != "" {
+		base := p.TUN()
+		if !base.Enabled {
+			base = capture.DefaultTUNConfig()
+		}
+		cfg := tunConfigFromFlags(base, o.TUN || base.Enabled,
+			o.TUNName, o.TUNAddress, o.TUNMTU, o.TUNRoutes, o.TUNDNS)
+		if err := p.SetTUN(cfg); err != nil {
+			return fmt.Errorf("设置 TUN 失败: %w", err)
 		}
 	}
 	return nil
@@ -576,6 +648,30 @@ func printProxyStatus(p *capture.Proxy) {
 		fmt.Printf("上游绕过：%d 个主机\n", n)
 	}
 	fmt.Printf("PAC 服务：%s\n", map[bool]string{true: "已开启", false: "未开启"}[s.PAC])
+	// TUN is optional: print its state, the device name and packet counters
+	// without probing or opening anything in -check mode.
+	rt := p.TUNStatus()
+	if s.TUN.Enabled {
+		fmt.Printf("TUN 模式：%s · %s\n", capture.TUNStatusLabel(rt), s.TUN.Address)
+	} else {
+		fmt.Printf("TUN 模式：%s\n", capture.TUNStatusLabel(rt))
+	}
+	if rt.Name != "" {
+		fmt.Printf("TUN 设备：%s\n", rt.Name)
+	}
+	fmt.Printf("TUN 计数：收 %d 包 / 发 %d 包 · 连接 %d · 丢弃 %d\n",
+		s.TUNStats.PacketsIn, s.TUNStats.PacketsOut, s.TUNStats.Connections, s.TUNStats.Dropped)
+	if s.TUNError != "" {
+		fmt.Printf("TUN 异常：%s\n", s.TUNError)
+	}
+	if !capture.TUNSupported() {
+		fmt.Println("TUN 提示：当前平台需要第三方驱动，本程序不自动安装")
+	}
+	if s.TUN.Enabled && !rt.Running {
+		if err := p.ProbeTUN(); err != nil {
+			fmt.Printf("TUN 未启动原因：%v\n", err)
+		}
+	}
 	if s.ServeError != "" {
 		fmt.Printf("监听异常：%s\n", s.ServeError)
 	}

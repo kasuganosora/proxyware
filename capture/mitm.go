@@ -177,6 +177,10 @@ func lowerStrings(in []string) []string {
 // through the shared exchange pipeline. Every request becomes its own Record
 // with MITM=true, so decrypted HTTPS is filterable, editable and replayable
 // exactly like plain HTTP.
+// handleMITM is the forward-proxy entry point: reply to CONNECT, then hand
+// the hijacked socket to the same TLS terminator the TUN path uses, so an
+// intercepted tunnel and an intercepted global-capture connection share one
+// certificate, h2 and exchange pipeline.
 func (p *Proxy) handleMITM(w http.ResponseWriter, r *http.Request) {
 	host := r.Host
 	if host == "" {
@@ -198,17 +202,20 @@ func (p *Proxy) handleMITM(w http.ResponseWriter, r *http.Request) {
 	if err := rw.Flush(); err != nil {
 		return
 	}
+	p.serveMITMConn(client, rw.Reader, host, client.RemoteAddr().String())
+}
 
+// mitmTLSConfig signs certificates for the requested name, preferring SNI
+// but falling back to the authority of the connection (an IP client that
+// sends no SNI would otherwise get a certificate for the proxy's own address).
+func (p *Proxy) mitmTLSConfig(host string) (*tls.Config, error) {
 	p.mitmMu.RLock()
 	ca := p.ca
 	p.mitmMu.RUnlock()
 	if ca == nil {
-		return
+		return nil, fmt.Errorf("本地 CA 未启用")
 	}
 	cfg := ca.TLSConfig()
-	// Prefer the client's SNI (one CONNECT can carry several names) but fall
-	// back to the CONNECT authority: an IP client that sends no SNI would
-	// otherwise be served a certificate for the proxy's own listen address.
 	cfg.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		name := hello.ServerName
 		if name == "" {
@@ -216,7 +223,23 @@ func (p *Proxy) handleMITM(w http.ResponseWriter, r *http.Request) {
 		}
 		return ca.CertificateFor(name)
 	}
-	tlsConn := tls.Server(&bufferedConn{Conn: client, r: rw.Reader}, cfg)
+	return cfg, nil
+}
+
+// serveMITMConn terminates TLS on an arbitrary net.Conn (a hijacked CONNECT
+// socket or a TUN connection), then serves the decrypted requests through the
+// normal exchange pipeline. pre is a reader that may already hold bytes of
+// the ClientHello; passing it through bufferedConn avoids losing them.
+func (p *Proxy) serveMITMConn(raw net.Conn, pre *bufio.Reader, host, clientAddr string) {
+	cfg, err := p.mitmTLSConfig(host)
+	if err != nil {
+		return
+	}
+	var client net.Conn = raw
+	if pre != nil {
+		client = &bufferedConn{Conn: raw, r: pre}
+	}
+	tlsConn := tls.Server(client, cfg)
 	// A handshake that never completes must not pin a goroutine forever.
 	_ = tlsConn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := tlsConn.Handshake(); err != nil {
@@ -226,15 +249,12 @@ func (p *Proxy) handleMITM(w http.ResponseWriter, r *http.Request) {
 	defer tlsConn.Close()
 
 	if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
-		p.serveHTTP2Conn(tlsConn, host, client.RemoteAddr().String(), true)
+		p.serveHTTP2Conn(tlsConn, host, clientAddr, true)
 		return
 	}
 
 	br := bufio.NewReader(tlsConn)
-	bw := bufio.NewWriter(tlsConn)
-	writer := bufio.NewReadWriter(br, bw)
-	clientAddr := client.RemoteAddr().String()
-
+	writer := bufio.NewReadWriter(br, bufio.NewWriter(tlsConn))
 	for {
 		req, err := http.ReadRequest(br)
 		if err != nil {
@@ -260,7 +280,7 @@ func (p *Proxy) handleMITM(w http.ResponseWriter, r *http.Request) {
 			Source:     "mitm",
 		})
 		closeAfter := req.Close
-		writeMITMResponse(writer, req, ex, exErr, &closeAfter, p)
+		writeExchangeStreamResponse(writer, req, ex, exErr, &closeAfter, p)
 		_ = writer.Flush()
 		// A rule or breakpoint may short-circuit before the request body was
 		// consumed. Drain it so the next request starts on a clean boundary.
@@ -274,11 +294,12 @@ func (p *Proxy) handleMITM(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeMITMResponse serialises an exchange onto the intercepted TLS stream.
+// writeExchangeStreamResponse serialises an exchange onto a raw client stream,
+// either the intercepted TLS connection or a transparent TUN HTTP connection.
 // http.Response.Write handles Content-Length, chunking and HEAD/204 rules for
 // us; the only adjustments are forcing HTTP/1.1 on the wire (the upstream may
 // have answered over h2) and counting the body bytes.
-func writeMITMResponse(rw *bufio.ReadWriter, req *http.Request, ex *exchange, err error, closeAfter *bool, p *Proxy) {
+func writeExchangeStreamResponse(rw *bufio.ReadWriter, req *http.Request, ex *exchange, err error, closeAfter *bool, p *Proxy) {
 	if err != nil || ex == nil || ex.dropped || ex.resp == nil {
 		status := http.StatusBadGateway
 		msg := "上游请求失败"

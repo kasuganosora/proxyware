@@ -52,6 +52,8 @@ type extras struct {
 	// External proxy chain: a JSON settings editor plus a working-status row.
 	upstreamBtn    *widget.Button
 	proxyStateText *widget.Text
+	// Global capture: a JSON settings editor and a start/stop toggle.
+	tunBtn *widget.Button
 	// One-click network tools share the JSON kernel editor.
 	toolsBtn *widget.Button
 	// Configuration presets: one JSON editor for the whole ProxyConfig, plus
@@ -232,6 +234,8 @@ func (c *Controller) initExtras(parent appendable) {
 	e.filterPresetBtn.OnClick(c.CycleFilterPreset)
 	e.upstreamBtn = widget.NewButton(tree, "代理设置", cfg)
 	e.upstreamBtn.OnClick(func() { c.openKernelEditor("upstream") })
+	e.tunBtn = widget.NewButton(tree, "TUN 设置", cfg)
+	e.tunBtn.OnClick(func() { c.openKernelEditor("tun") })
 	e.toolsBtn = widget.NewButton(tree, "网络工具", cfg)
 	e.toolsBtn.OnClick(func() { c.openKernelEditor("tools") })
 	e.configBtn = widget.NewButton(tree, "配置集", cfg)
@@ -418,7 +422,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 		e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
-		e.filterPresetBtn, e.upstreamBtn, e.proxyStateText,
+		e.filterPresetBtn, e.upstreamBtn, e.tunBtn, e.proxyStateText,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
@@ -1093,7 +1097,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.restoreJSONBtn, e.restoreHARBtn, e.mitmBtn, e.mitmHostsBtn,
 		e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 		e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
-		e.filterPresetBtn, e.upstreamBtn, e.proxyStateText,
+		e.filterPresetBtn, e.upstreamBtn, e.tunBtn, e.proxyStateText,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
 		e.waterfall, e.waterfallInfo,
 		e.findInput, e.findNext, e.findPrev, e.findClear, e.findInfo,
@@ -1172,7 +1176,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.kernelStateText2, dx, row(2)+32, dw, stateH)
 		placeRow(3.5, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn)
 		placeRow(4.5, e.toolsBtn, e.configBtn, e.configExportBtn, e.configImportBtn)
-		placeRow(5.5, e.pinBtn, e.pinnedFilterBtn, e.filterPresetBtn, e.upstreamBtn)
+		placeRow(5.5, e.pinBtn, e.pinnedFilterBtn, e.filterPresetBtn, e.upstreamBtn, e.tunBtn)
 		if row(6.5)+24 <= bottom {
 			c.set(e.proxyStateText, dx, row(6.5), dw, 24)
 		} else {
@@ -1183,7 +1187,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 			// same rectangle can host both kernel edit surfaces.
 			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
 				e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
-				e.filterPresetBtn, e.upstreamBtn, e.proxyStateText,
+				e.filterPresetBtn, e.upstreamBtn, e.tunBtn, e.proxyStateText,
 				e.kernelStateText, e.kernelStateText2)
 			editorY := row(2)
 			c.set(e.kernelEditorInfo, dx, editorY, dw, 22)

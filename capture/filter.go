@@ -397,7 +397,7 @@ func normaliseToolFilter(v string) string {
 // turning the whole query into a no-match structured filter.
 func knownFilterFlag(v string) bool {
 	switch v {
-	case "mitm", "tunnel", "replay", "compose", "pinned", "star", "websocket", "ws", "h2", "error", "err":
+	case "mitm", "tunnel", "tun", "replay", "compose", "pinned", "star", "websocket", "ws", "h2", "error", "err":
 		return true
 	}
 	return false
@@ -410,6 +410,8 @@ func filterFlagMatches(r *Record, flag string) bool {
 		return r.MITM
 	case "tunnel":
 		return r.Tunnel
+	case "tun":
+		return strings.EqualFold(r.Source, "tun")
 	case "replay":
 		return strings.EqualFold(r.Source, "replay") || r.ReplayOf > 0
 	case "compose":

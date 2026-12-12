@@ -126,6 +126,11 @@ var interfaceImplNames = map[string]bool{
 	"MarshalText": true, "UnmarshalText": true,
 	"MarshalBinary": true, "UnmarshalBinary": true,
 	"Scan": true, "Value": true,
+	// net.Addr / net.Conn / net.Error implementations are called through
+	// the interface by net/http, never by name in production wiring.
+	"Network":          true,
+	"SetWriteDeadline": true,
+	"Temporary":        true,
 }
 
 func TestKernelExportsHaveProductionConsumers(t *testing.T) {
@@ -191,6 +196,8 @@ var boundaryContract = []string{
 	"ExportJSONIDs", "SetPinned", "PinnedCount",
 	"FilterPreset", "FilterPresets",
 	"UpstreamConfig", "SetUpstream", "Upstream", "ProbeUpstream", "Status",
+	"TUNConfig", "DefaultTUNConfig", "SetTUN", "TUN", "StartTUN", "StopTUN",
+	"ProbeTUN", "TUNStatus", "TUNStatusLabel", "TUNGuide", "TUNSupported",
 }
 
 func TestKernelBoundaryContractIsWiredAndTested(t *testing.T) {

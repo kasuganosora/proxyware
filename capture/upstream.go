@@ -356,18 +356,29 @@ type ProxyStatus struct {
 	UpstreamState string // 直连 / 未检测 / 可达 / 不可达
 	UpstreamError string
 	PAC           bool
+	// TUN is the global-capture device. TUNState uses the same four labels
+	// on the CLI and in the GUI (关闭 / 未启动 / 运行中 / 异常).
+	TUN      TUNConfig
+	TUNState string
+	TUNError string
+	TUNStats TUNStats
 }
 
 // Status snapshots the live working state. It never performs network I/O.
 func (p *Proxy) Status() ProxyStatus {
 	cfg, _ := p.upstream.snapshot()
 	_, pac := p.PACConfig()
+	rt := p.TUNStatus()
 	st := ProxyStatus{
 		Running:       p.Running(),
 		Addr:          p.ListenAddr(),
 		Upstream:      cfg,
 		UpstreamState: "直连",
 		PAC:           pac,
+		TUN:           p.TUN(),
+		TUNState:      TUNStatusLabel(rt),
+		TUNError:      rt.Error,
+		TUNStats:      rt.Stats,
 	}
 	if err := p.ServeError(); err != nil {
 		st.ServeError = err.Error()

@@ -37,6 +37,17 @@ type upstreamDoc struct {
 	Bypass  []string `json:"bypass"`
 }
 
+// tunDoc is the TUN editor's shape: the kernel config omits empty fields for
+// portable exports, but the form must always show every field.
+type tunDoc struct {
+	Enabled bool     `json:"enabled"`
+	Name    string   `json:"name"`
+	Address string   `json:"address"`
+	MTU     int      `json:"mtu"`
+	DNS     []string `json:"dns"`
+	Routes  []string `json:"routes"`
+}
+
 // editorStrings keeps empty lists editable. A nil slice marshals as `null`,
 // which reads as "this field is disabled" in a JSON form and makes the user
 // guess whether to type a string or an array.
@@ -52,6 +63,7 @@ const (
 	annotateHint  = `{"note":"重点排查","tags":["重点","retry"]} · 作用于当前选中会话`
 	toolsHint     = `{"no_caching":true,"block_cookies":true} · 作用于后续所有会话`
 	upstreamHint  = `{"enabled":true,"url":"http://host:8080","bypass":[]}`
+	tunHint       = `{"enabled":true,"address":"198.18.0.1/16","mtu":1500}`
 	// The info caption has a ~242pt budget at 2x DPI; a field list here was
 	// clipped in the real frame, so keep it to the action's meaning.
 	configHint = `配置集 JSON · 保存后整体生效`
@@ -80,6 +92,14 @@ func (c *Controller) openKernelEditor(mode string) {
 		up := c.proxy.Upstream()
 		doc = upstreamDoc{Enabled: up.Enabled, URL: up.URL, Bypass: editorStrings(up.Bypass)}
 		e.kernelEditorInfo.SetText("上游代理 · 支持 http/socks5")
+	case "tun":
+		t := c.proxy.TUN()
+		if !t.Enabled {
+			t = capture.DefaultTUNConfig()
+		}
+		doc = tunDoc{Enabled: t.Enabled, Name: t.Name, Address: t.Address,
+			MTU: t.MTU, DNS: editorStrings(t.DNS), Routes: editorStrings(t.Routes)}
+		e.kernelEditorInfo.SetText("TUN 全局捕获 · 仅保存配置")
 	case "annotate":
 		r, ok := c.store.Get(c.selectedID())
 		if !ok {
@@ -159,6 +179,21 @@ func (c *Controller) saveKernelEditor() {
 		c.probeUpstreamInBackground()
 		c.postMessage(fmt.Sprintf("上游代理：%s %s · 绕过 %d",
 			doc.Kind(), c.proxy.Upstream().ShortURL(), len(c.proxy.Upstream().Bypass)))
+	case "tun":
+		var doc tunDoc
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			c.postMessage("TUN 配置 JSON 有误：" + err.Error())
+			return
+		}
+		cfg := capture.TUNConfig{
+			Enabled: doc.Enabled, Name: doc.Name, Address: doc.Address,
+			MTU: doc.MTU, DNS: cleanDocStrings(doc.DNS), Routes: cleanDocStrings(doc.Routes),
+		}
+		if err := c.proxy.SetTUN(cfg); err != nil {
+			c.postMessage("TUN 配置未生效：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("TUN 配置已保存：%s %s", cfg.Name, cfg.Address))
 	case "annotate":
 		var doc annotationDoc
 		if err := json.Unmarshal([]byte(text), &doc); err != nil {
@@ -294,11 +329,16 @@ func (c *Controller) updateProxyStatusText() {
 	if n := len(s.Upstream.Bypass); n > 0 {
 		text += fmt.Sprintf(" · 绕 %d", n)
 	}
+	// The row has a hard ~242pt budget at 2x DPI: only the short TUN state
+	// label fits next to the chain info. Device/counters live in -proxy-status.
+	if s.TUN.Enabled {
+		text += " · TUN " + s.TUNState
+	}
 	if s.ServeError != "" {
 		text = "已断开 · " + text
 	}
 	e.proxyStateText.SetText(text)
-	if s.ServeError != "" || s.UpstreamState == "不可达" {
+	if s.ServeError != "" || s.UpstreamState == "不可达" || s.TUNState == "异常" {
 		e.proxyStateText.SetColor(redClr)
 	} else {
 		e.proxyStateText.SetColor(textMuted)
@@ -454,6 +494,8 @@ func (c *Controller) kernelEditorHint() string {
 		return configHint
 	case "upstream":
 		return upstreamHint
+	case "tun":
+		return tunHint
 	default:
 		return ""
 	}

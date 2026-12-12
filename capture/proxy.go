@@ -67,6 +67,9 @@ type Proxy struct {
 	tools         toolState
 	filterPresets filterPresetState
 	upstream      upstreamState
+	// The TUN device is owned by StartTUN/StopTUN; the config is editable
+	// independently from the GUI thread.
+	tun tunState
 
 	pacMu sync.RWMutex
 	pac   *SystemProxyConfig
@@ -81,6 +84,7 @@ func NewProxy(addr string, store *Store) *Proxy {
 		Store:       store,
 		Rules:       NewRuleSet(),
 		Breakpoints: NewBreakpointManager(),
+		tun:         tunState{runtime: TUNRuntime{State: "关闭"}},
 		transport: &http.Transport{
 			// The callback reads the live upstream state under a lock. A nil
 			// result means DIRECT, so an unconfigured proxy can never loop

@@ -1729,14 +1729,16 @@ func (c *Controller) kernelStateSignature() string {
 	// from the CLI/editor, a Serve() failure or a finished probe must refresh
 	// the working-status row even though no Store notification fires.
 	st := c.proxy.Status()
-	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%t|%s|%s|%s|%t|%s|%s|%t|%s|%d",
+	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%t|%s|%s|%s|%t|%s|%s|%t|%s|%d|%s|%s|%s|%d|%d|%t|%s",
 		c.proxy.MITMEnabled(), fp,
 		strings.Join(allow, ","), strings.Join(bypass, ","),
 		c.proxy.SpoolDir(), c.proxy.Breakpoints.Timeout(), c.store.AutoSavePath(),
 		c.proxy.Throttle().String(), strings.Join(c.proxy.Tools(), ","), presets.String(),
 		st.Upstream.ShortURL(), st.Upstream.Enabled, st.UpstreamState, st.UpstreamError,
 		strings.Join(st.Upstream.Bypass, ","), st.Running, st.ServeError, st.Addr,
-		st.PAC, st.StateLabel(), len(st.Upstream.Bypass))
+		st.PAC, st.StateLabel(), len(st.Upstream.Bypass),
+		st.TUNState, st.TUN.Name, st.TUN.Address, st.TUN.MTU,
+		st.TUNStats.Connections, st.TUN.Enabled, st.TUNError)
 }
 
 // syncProxyState reconciles everything the toolbar label depends on. A proxy
