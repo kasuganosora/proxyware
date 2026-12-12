@@ -60,13 +60,26 @@ func TestTUNConfigFromFlagsAndDefaultsAgree(t *testing.T) {
 	if err := base.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	cfg := tunConfigFromFlags(base, true, "", "", 0, "", "")
+	cfg, err := tunConfigFromFlags(base, true, tunFlagSet{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !cfg.Enabled || cfg.Name != base.Name || cfg.MTU != base.MTU {
 		t.Errorf("defaults drifted: %+v", cfg)
 	}
-	custom := tunConfigFromFlags(base, false, "tunX", "10.9.0.1/24", 1200, "10.0.0.0/8", "1.1.1.1")
+	custom, err := tunConfigFromFlags(base, false, tunFlagSet{
+		Name: "tunX", Address: "10.9.0.1/24", MTU: 1200,
+		Routes: "10.0.0.0/8", DNS: "1.1.1.1", Exclude: "192.0.2.1, 192.0.2.0/24",
+		Inbound: `[{"action":"block","hosts":["192.0.2.0/24"],"ports":["443"]}]`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := custom.Validate(); err != nil {
 		t.Fatal(err)
+	}
+	if len(custom.Exclude) != 2 || len(custom.Inbound) != 1 || custom.Inbound[0].Action != "block" {
+		t.Errorf("exclude / inbound flags not parsed: %+v", custom)
 	}
 	if custom.Enabled || custom.MTU != 1200 || custom.Gateway() != "10.9.0.1" {
 		t.Errorf("custom = %+v", custom)
@@ -81,6 +94,110 @@ func TestTUNConfigFromFlagsAndDefaultsAgree(t *testing.T) {
 		guide := capture.TUNGuide(custom)
 		if !strings.Contains(guide, "tunX") || !strings.Contains(guide, "10.9.0.1") {
 			t.Errorf("guide does not describe the flag config:\n%s", guide)
+		}
+	}
+}
+
+func TestTUNRuleFlagsReachTheKernelAndRejectSelfLoop(t *testing.T) {
+	p := capture.NewProxy("127.0.0.1:0", capture.NewStore())
+	err := configureProxy(p, proxyOptions{
+		TUN: true, TUNExclude: "192.0.2.1, 192.0.2.0/24",
+		TUNInbound:  `[{"action":"block","ports":["80"]}]`,
+		TUNOutbound: `[{"action":"direct","hosts":["*.example.com"]},{"action":"block"}]`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := p.TUN()
+	if len(cfg.Exclude) != 2 || len(cfg.Inbound) != 1 || len(cfg.Outbound) != 2 {
+		t.Fatalf("rule/exclusion flags did not reach the kernel: %+v", cfg)
+	}
+	if st := p.Status(); st.TUNInboundRules != 1 || st.TUNOutboundRules != 2 {
+		t.Errorf("status ignores the rule counts: %+v", st)
+	}
+	// An outbound "capture" rule would route our own dials back into the
+	// device; the kernel must reject it before installing anything.
+	bad := capture.NewProxy("127.0.0.1:0", capture.NewStore())
+	if err := configureProxy(bad, proxyOptions{
+		TUN: true, TUNOutbound: `[{"action":"capture"}]`,
+	}); err == nil || !strings.Contains(err.Error(), "回环") {
+		t.Errorf("outbound capture rule was accepted: %v", err)
+	}
+	if bad.TUN().Enabled {
+		t.Error("a rejected rule set still enabled TUN")
+	}
+}
+
+// A single override flag must not discard the rules/exclusions/interface of
+// an imported (possibly disabled) config set.
+func TestTUNFlagsKeepImportedDisabledRules(t *testing.T) {
+	p := capture.NewProxy("127.0.0.1:0", capture.NewStore())
+	base := capture.DefaultTUNConfig()
+	base.Exclude = []string{"192.0.2.1"}
+	base.Interface = ""
+	base.Inbound = []capture.TUNRule{{Action: capture.TUNRuleBlock, Ports: []string{"80"}}}
+	base.Outbound = []capture.TUNRule{{Action: capture.TUNRuleDirect, Hosts: []string{"*.example.com"}}}
+	if err := p.SetTUN(base); err != nil {
+		t.Fatal(err)
+	}
+	if err := configureProxy(p, proxyOptions{TUNExclude: "192.0.2.2"}); err != nil {
+		t.Fatal(err)
+	}
+	got := p.TUN()
+	if len(got.Inbound) != 1 || len(got.Outbound) != 1 {
+		t.Errorf("override dropped imported rules: %+v", got)
+	}
+	if len(got.Exclude) != 1 || got.Exclude[0] != "192.0.2.2" {
+		t.Errorf("override did not replace exclusions: %+v", got.Exclude)
+	}
+	if got.Name != base.Name || got.MTU != base.MTU {
+		t.Errorf("override lost platform defaults: %+v", got)
+	}
+}
+
+func TestTUNGuideFlagPrintsAutomaticSelfEndpoints(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "proxyware-tun-self-guide")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build guide binary: %v\n%s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-tun-guide",
+		"-addr", "198.51.100.77:8888", "-upstream", "http://203.0.113.53:3128",
+		"-tun-exclude", "192.0.2.1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("-tun-guide with self endpoints failed: %v\n%s", err, out)
+	}
+	text := string(out)
+	for _, want := range []string{"198.51.100.77", "203.0.113.53", "自动识别的本机端点"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("guide output missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestTUNGuideFlagReportsRuleFlags(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "proxyware-tun-rules-guide")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build guide binary: %v\n%s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-tun-guide", "-addr", "127.0.0.1:0",
+		"-tun-exclude", "192.0.2.1", "-tun-inbound", `[{"action":"direct","ports":["443"]}]`)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("-tun-guide with rule flags failed: %v\n%s", err, out)
+	}
+	text := string(out)
+	for _, want := range []string{"192.0.2.1", "进站规则 1", "回环防护", "规则动作"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("guide output missing %q:\n%s", want, text)
 		}
 	}
 }
@@ -111,6 +228,8 @@ func TestProxyStatusOutputReportsTUNStateAndCounters(t *testing.T) {
 	p := capture.NewProxy("127.0.0.1:0", capture.NewStore())
 	cfg := capture.DefaultTUNConfig()
 	cfg.Enabled = true
+	cfg.Exclude = []string{"192.0.2.1"}
+	cfg.Inbound = []capture.TUNRule{{Action: capture.TUNRuleDirect, Ports: []string{"443"}}}
 	if err := p.SetTUN(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +248,8 @@ func TestProxyStatusOutputReportsTUNStateAndCounters(t *testing.T) {
 		t.Fatal(readErr)
 	}
 	text := string(out)
-	for _, want := range []string{"TUN 模式", "TUN 计数", "收 0 包", "连接 0", cfg.Address} {
+	for _, want := range []string{"TUN 模式", "TUN 计数", "收 0 包", "连接 0", cfg.Address,
+		"TUN 出站防护", "进站规则 1", "TUN 规则命中"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("status output missing %q:\n%s", want, text)
 		}

@@ -8,6 +8,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -86,6 +87,10 @@ func main() {
 	tunMTU := flag.Int("tun-mtu", 0, "配合 -tun：虚拟接口 MTU（默认 1500）")
 	tunRoutes := flag.String("tun-routes", "", "配合 -tun：路由 CIDR 列表，逗号分隔（默认接管默认路由）")
 	tunDNS := flag.String("tun-dns", "", "配合 -tun：引导里显示的 DNS，逗号分隔")
+	tunExclude := flag.String("tun-exclude", "", "配合 -tun：自身出站直连排除地址，逗号分隔的 IP/CIDR")
+	tunInterface := flag.String("tun-interface", "", "配合 -tun：物理出口接口名（默认自动探测）")
+	tunInbound := flag.String("tun-inbound", "", "配合 -tun：进站规则 JSON 数组（action=capture/direct/block，hosts/ports 可选）")
+	tunOutbound := flag.String("tun-outbound", "", "配合 -tun：出站规则 JSON 数组（action=direct/block，hosts/ports 可选）")
 	tunGuide := flag.Bool("tun-guide", false, "打印 TUN 全局捕获的路由配置命令（不修改系统设置）")
 	rulesFile := flag.String("rules", "", "规则 JSON 文件路径（启用持久化）")
 	breakpointsFile := flag.String("breakpoints", "", "断点规则 JSON 文件路径")
@@ -125,8 +130,18 @@ func main() {
 	// or GUI is created: otherwise they reserve the proxy port, fail when that
 	// port is in use, and then block forever on the Metal run loop.
 	if *tunGuide {
-		fmt.Print(capture.TUNGuide(tunConfigFromFlags(capture.DefaultTUNConfig(), false,
-			*tunName, *tunAddress, *tunMTU, *tunRoutes, *tunDNS)))
+		cfg, err := tunConfigFromFlags(capture.DefaultTUNConfig(), false, tunFlagSet{
+			Name: *tunName, Address: *tunAddress, MTU: *tunMTU,
+			Routes: *tunRoutes, DNS: *tunDNS, Exclude: *tunExclude,
+			Interface: *tunInterface, Inbound: *tunInbound, Outbound: *tunOutbound,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "TUN 引导配置无效：%v\n", err)
+			os.Exit(1)
+		}
+		cfg.Exclude = capture.TUNExclusionsFor(cfg, *addr, *upstreamURL)
+		fmt.Print(capture.TUNGuide(cfg))
+		fmt.Printf("规则动作：%s\n", strings.Join(capture.TUNRuleActions(), " / "))
 		return
 	}
 	if *systemGuide && !*applySystem {
@@ -196,6 +211,10 @@ func main() {
 		TUNMTU:           *tunMTU,
 		TUNRoutes:        *tunRoutes,
 		TUNDNS:           *tunDNS,
+		TUNExclude:       *tunExclude,
+		TUNInterface:     *tunInterface,
+		TUNInbound:       *tunInbound,
+		TUNOutbound:      *tunOutbound,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "代理配置失败：%v\n", err)
 		os.Exit(1)
@@ -413,35 +432,87 @@ type proxyOptions struct {
 	ThrottleRate    int
 	// TUN global capture. Only the flags the operator actually set override
 	// the platform defaults / a config set imported with -import-config.
-	TUN        bool
-	TUNName    string
-	TUNAddress string
-	TUNMTU     int
-	TUNRoutes  string
-	TUNDNS     string
+	TUN          bool
+	TUNName      string
+	TUNAddress   string
+	TUNMTU       int
+	TUNRoutes    string
+	TUNDNS       string
+	TUNExclude   string
+	TUNInterface string
+	TUNInbound   string
+	TUNOutbound  string
 }
 
-// tunConfigFromFlags is shared by the guide and configureProxy, so the
-// printed commands always describe the configuration that would be applied.
-func tunConfigFromFlags(base capture.TUNConfig, enabled bool,
-	name, address string, mtu int, routes, dns string) capture.TUNConfig {
-	if name != "" {
-		base.Name = name
+// tunFlagSet is the raw flag subset shared by -tun-guide and configureProxy,
+// so the printed commands always describe the config that would be applied.
+type tunFlagSet struct {
+	Name, Address        string
+	MTU                  int
+	Routes, DNS, Exclude string
+	Interface            string
+	Inbound, Outbound    string
+}
+
+// tunConfigFromFlags builds a TUNConfig from CLI text. Rules are JSON arrays
+// so hosts/ports stay structured instead of inventing another mini-language.
+func tunConfigFromFlags(base capture.TUNConfig, enabled bool, f tunFlagSet) (capture.TUNConfig, error) {
+	if f.Name != "" {
+		base.Name = f.Name
 	}
-	if address != "" {
-		base.Address = address
+	if f.Address != "" {
+		base.Address = f.Address
 	}
-	if mtu > 0 {
-		base.MTU = mtu
+	if f.MTU > 0 {
+		base.MTU = f.MTU
 	}
-	if routes != "" {
-		base.Routes = splitList(routes)
+	if f.Routes != "" {
+		base.Routes = splitList(f.Routes)
 	}
-	if dns != "" {
-		base.DNS = splitList(dns)
+	if f.DNS != "" {
+		base.DNS = splitList(f.DNS)
+	}
+	if f.Exclude != "" {
+		base.Exclude = splitList(f.Exclude)
+	}
+	if f.Interface != "" {
+		base.Interface = f.Interface
+	}
+	inbound, err := parseTUNRuleFlags(f.Inbound)
+	if err != nil {
+		return base, fmt.Errorf("进站规则无效: %w", err)
+	}
+	if inbound != nil {
+		base.Inbound = inbound
+	}
+	outbound, err := parseTUNRuleFlags(f.Outbound)
+	if err != nil {
+		return base, fmt.Errorf("出站规则无效: %w", err)
+	}
+	if outbound != nil {
+		base.Outbound = outbound
 	}
 	base.Enabled = enabled
-	return base
+	return base, nil
+}
+
+func parseTUNRuleFlags(raw string) ([]capture.TUNRule, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var rules []capture.TUNRule
+	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
+		return nil, err
+	}
+	return rules, nil
+}
+
+func tunFlagsFromOptions(o proxyOptions) tunFlagSet {
+	return tunFlagSet{
+		Name: o.TUNName, Address: o.TUNAddress, MTU: o.TUNMTU,
+		Routes: o.TUNRoutes, DNS: o.TUNDNS, Exclude: o.TUNExclude,
+		Interface: o.TUNInterface, Inbound: o.TUNInbound, Outbound: o.TUNOutbound,
+	}
 }
 
 func configureProxy(p *capture.Proxy, o proxyOptions) error {
@@ -518,13 +589,16 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 		}
 	}
 	if o.TUN || o.TUNName != "" || o.TUNAddress != "" || o.TUNMTU > 0 ||
-		o.TUNRoutes != "" || o.TUNDNS != "" {
-		base := p.TUN()
-		if !base.Enabled {
-			base = capture.DefaultTUNConfig()
+		o.TUNRoutes != "" || o.TUNDNS != "" || o.TUNExclude != "" ||
+		o.TUNInterface != "" || o.TUNInbound != "" || o.TUNOutbound != "" {
+		// Keep an imported (possibly disabled) config as the base: replacing
+		// it with platform defaults would silently drop its exclusions,
+		// interface and rule lists when a single flag is used to override it.
+		base := p.TUN().Normalised()
+		cfg, err := tunConfigFromFlags(base, o.TUN || base.Enabled, tunFlagsFromOptions(o))
+		if err != nil {
+			return fmt.Errorf("设置 TUN 失败: %w", err)
 		}
-		cfg := tunConfigFromFlags(base, o.TUN || base.Enabled,
-			o.TUNName, o.TUNAddress, o.TUNMTU, o.TUNRoutes, o.TUNDNS)
 		if err := p.SetTUN(cfg); err != nil {
 			return fmt.Errorf("设置 TUN 失败: %w", err)
 		}
@@ -661,6 +735,16 @@ func printProxyStatus(p *capture.Proxy) {
 	}
 	fmt.Printf("TUN 计数：收 %d 包 / 发 %d 包 · 连接 %d · 丢弃 %d\n",
 		s.TUNStats.PacketsIn, s.TUNStats.PacketsOut, s.TUNStats.Connections, s.TUNStats.Dropped)
+	if s.TUN.Enabled {
+		egress := s.TUNEgress
+		if egress == "" {
+			egress = "未探测到"
+		}
+		fmt.Printf("TUN 出站防护：物理出口 %s · 排除 %d · 进站规则 %d · 出站规则 %d\n",
+			egress, len(s.TUN.Exclude), s.TUNInboundRules, s.TUNOutboundRules)
+		fmt.Printf("TUN 规则命中：进站 %d · 出站 direct %d / block %d\n",
+			s.TUNRuleHits, s.TUNRuleDirects, s.TUNRuleBlocks)
+	}
 	if s.TUNError != "" {
 		fmt.Printf("TUN 异常：%s\n", s.TUNError)
 	}

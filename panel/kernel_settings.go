@@ -40,12 +40,25 @@ type upstreamDoc struct {
 // tunDoc is the TUN editor's shape: the kernel config omits empty fields for
 // portable exports, but the form must always show every field.
 type tunDoc struct {
-	Enabled bool     `json:"enabled"`
-	Name    string   `json:"name"`
-	Address string   `json:"address"`
-	MTU     int      `json:"mtu"`
-	DNS     []string `json:"dns"`
-	Routes  []string `json:"routes"`
+	Enabled   bool              `json:"enabled"`
+	Name      string            `json:"name"`
+	Address   string            `json:"address"`
+	MTU       int               `json:"mtu"`
+	DNS       []string          `json:"dns"`
+	Routes    []string          `json:"routes"`
+	Exclude   []string          `json:"exclude"`
+	Interface string            `json:"interface"`
+	Inbound   []capture.TUNRule `json:"inbound"`
+	Outbound  []capture.TUNRule `json:"outbound"`
+}
+
+// editorRules keeps an empty rule list as [] instead of null, so the JSON
+// form shows an array the operator can append to.
+func editorRules(in []capture.TUNRule) []capture.TUNRule {
+	if in == nil {
+		return []capture.TUNRule{}
+	}
+	return in
 }
 
 // editorStrings keeps empty lists editable. A nil slice marshals as `null`,
@@ -63,7 +76,7 @@ const (
 	annotateHint  = `{"note":"重点排查","tags":["重点","retry"]} · 作用于当前选中会话`
 	toolsHint     = `{"no_caching":true,"block_cookies":true} · 作用于后续所有会话`
 	upstreamHint  = `{"enabled":true,"url":"http://host:8080","bypass":[]}`
-	tunHint       = `{"enabled":true,"address":"198.18.0.1/16","mtu":1500}`
+	tunHint       = `{"enabled":true,"exclude":["192.0.2.1"],"inbound":[{"action":"direct","ports":["443"]}]}`
 	// The info caption has a ~242pt budget at 2x DPI; a field list here was
 	// clipped in the real frame, so keep it to the action's meaning.
 	configHint = `配置集 JSON · 保存后整体生效`
@@ -98,7 +111,9 @@ func (c *Controller) openKernelEditor(mode string) {
 			t = capture.DefaultTUNConfig()
 		}
 		doc = tunDoc{Enabled: t.Enabled, Name: t.Name, Address: t.Address,
-			MTU: t.MTU, DNS: editorStrings(t.DNS), Routes: editorStrings(t.Routes)}
+			MTU: t.MTU, DNS: editorStrings(t.DNS), Routes: editorStrings(t.Routes),
+			Exclude: editorStrings(t.Exclude), Interface: t.Interface,
+			Inbound: editorRules(t.Inbound), Outbound: editorRules(t.Outbound)}
 		e.kernelEditorInfo.SetText("TUN 全局捕获 · 仅保存配置")
 	case "annotate":
 		r, ok := c.store.Get(c.selectedID())
@@ -188,12 +203,19 @@ func (c *Controller) saveKernelEditor() {
 		cfg := capture.TUNConfig{
 			Enabled: doc.Enabled, Name: doc.Name, Address: doc.Address,
 			MTU: doc.MTU, DNS: cleanDocStrings(doc.DNS), Routes: cleanDocStrings(doc.Routes),
+			Exclude: cleanDocStrings(doc.Exclude), Interface: doc.Interface,
+			Inbound: doc.Inbound, Outbound: doc.Outbound,
 		}
 		if err := c.proxy.SetTUN(cfg); err != nil {
 			c.postMessage("TUN 配置未生效：" + err.Error())
 			return
 		}
-		c.postMessage(fmt.Sprintf("TUN 配置已保存：%s %s", cfg.Name, cfg.Address))
+		egress := c.proxy.Status().TUNEgress
+		if egress == "" {
+			egress = "未探测到（出站会被拒绝）"
+		}
+		c.postMessage(fmt.Sprintf("TUN 配置已保存：%s · 排除 %d · 规则 %d/%d · 出口 %s",
+			cfg.Name, len(cfg.Exclude), len(cfg.Inbound), len(cfg.Outbound), egress))
 	case "annotate":
 		var doc annotationDoc
 		if err := json.Unmarshal([]byte(text), &doc); err != nil {
@@ -338,7 +360,10 @@ func (c *Controller) updateProxyStatusText() {
 		text = "已断开 · " + text
 	}
 	e.proxyStateText.SetText(text)
-	if s.ServeError != "" || s.UpstreamState == "不可达" || s.TUNState == "异常" {
+	// An enabled TUN config with no physical egress means the loop guard is
+	// not installed: self-initiated dials are refused until it is configured.
+	guardMissing := s.TUN.Enabled && s.TUNEgress == ""
+	if s.ServeError != "" || s.UpstreamState == "不可达" || s.TUNState == "异常" || guardMissing {
 		e.proxyStateText.SetColor(redClr)
 	} else {
 		e.proxyStateText.SetColor(textMuted)

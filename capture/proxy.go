@@ -90,10 +90,10 @@ func NewProxy(addr string, store *Store) *Proxy {
 			// result means DIRECT, so an unconfigured proxy can never loop
 			// back into its own listener; SetUpstream rejects such a config.
 			Proxy: nil, // replaced below: needs the constructed *Proxy
-			DialContext: (&net.Dialer{
-				Timeout:   8 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
+			// Every self-initiated dial goes through the loop guard. With a
+			// TUN device active the socket is pinned to the physical egress
+			// before connect, so our own traffic cannot be captured again.
+			DialContext:           nil,
 			MaxIdleConns:          100,
 			IdleConnTimeout:       30 * time.Second,
 			TLSHandshakeTimeout:   8 * time.Second,
@@ -107,6 +107,7 @@ func NewProxy(addr string, store *Store) *Proxy {
 	// A callback (not a reassigned field) keeps runtime changes race-free:
 	// http.Transport reads Proxy concurrently with in-flight RoundTrips.
 	p.transport.Proxy = p.upstreamProxyURL
+	p.transport.DialContext = p.dialOutbound
 	return p
 }
 

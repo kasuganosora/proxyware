@@ -1729,6 +1729,11 @@ func (c *Controller) kernelStateSignature() string {
 	// from the CLI/editor, a Serve() failure or a finished probe must refresh
 	// the working-status row even though no Store notification fires.
 	st := c.proxy.Status()
+	// The physical egress, exclusions and rule counts can change out of band
+	// (CLI flags, a config set import, an upstream change) while the listener
+	// state stays the same; they must still refresh the working-status row.
+	tunGuard := fmt.Sprintf("|%s|%d|%d|%s",
+		st.TUNEgress, st.TUNInboundRules, st.TUNOutboundRules, strings.Join(st.TUN.Exclude, ","))
 	return fmt.Sprintf("%t|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%t|%s|%s|%s|%t|%s|%s|%t|%s|%d|%s|%s|%s|%d|%d|%t|%s",
 		c.proxy.MITMEnabled(), fp,
 		strings.Join(allow, ","), strings.Join(bypass, ","),
@@ -1738,7 +1743,7 @@ func (c *Controller) kernelStateSignature() string {
 		strings.Join(st.Upstream.Bypass, ","), st.Running, st.ServeError, st.Addr,
 		st.PAC, st.StateLabel(), len(st.Upstream.Bypass),
 		st.TUNState, st.TUN.Name, st.TUN.Address, st.TUN.MTU,
-		st.TUNStats.Connections, st.TUN.Enabled, st.TUNError)
+		st.TUNStats.Connections, st.TUN.Enabled, st.TUNError) + tunGuard
 }
 
 // syncProxyState reconciles everything the toolbar label depends on. A proxy

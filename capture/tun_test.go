@@ -24,7 +24,8 @@ func TestTUNConfigDefaultsValidateAndNormalise(t *testing.T) {
 	if err := n.Validate(); err != nil {
 		t.Fatalf("normalised minimal config invalid: %v", err)
 	}
-	if n.Name != d.Name || n.Address != d.Address || n.MTU != d.MTU || len(n.DNS) == 0 {
+	// DNS stays untouched by default: the stack cannot answer DNS queries.
+	if n.Name != d.Name || n.Address != d.Address || n.MTU != d.MTU || len(n.DNS) != 0 {
 		t.Errorf("normalised = %+v", n)
 	}
 	if n.Kind() != "TUN" || (TUNConfig{}).Kind() != "关闭" {
@@ -65,7 +66,7 @@ func TestTUNConfigValidateRejectsBadInputs(t *testing.T) {
 
 func TestTUNCommandsAndGuideAreReadOnlyAndReversible(t *testing.T) {
 	c := DefaultTUNConfig()
-	on, off := TUNCommands(c, true), TUNCommands(c, false)
+	on, off := tunCommands(c, true), tunCommands(c, false)
 	if len(on) == 0 || len(off) == 0 {
 		t.Skip("this platform has no command generator")
 	}

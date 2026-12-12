@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,6 +19,17 @@ func (p *Proxy) serveTUNStack(stack *tunStack) {
 		conn, err := stack.Accept()
 		if err != nil {
 			return
+		}
+		if d, ok := conn.(interface{ IsDirect() bool }); ok && d.IsDirect() {
+			// Inbound "direct": no classification, no decryption, no
+			// rewrite. The tunnel is still recorded so the rule's effect is
+			// visible in the session list and can be audited.
+			go func() {
+				defer conn.Close()
+				p.relayTUN(conn, bufio.NewReader(conn), conn.LocalAddr().String(),
+					conn.RemoteAddr().String(), "进站 direct 透传")
+			}()
+			continue
 		}
 		go p.serveTUNConn(conn)
 	}
@@ -48,11 +60,11 @@ func (p *Proxy) serveTUNConn(conn net.Conn) {
 	clientAddr := conn.RemoteAddr().String()
 	switch {
 	case len(head) >= 2 && head[0] == 0x16 && head[1] == 0x03 && p.shouldMITM(target):
-		p.serveMITMConn(conn, br, target, clientAddr)
+		p.serveMITMConn(conn, br, target, clientAddr, "tun")
 	case tunHTTPMethod(head):
 		p.serveTransparentHTTP(conn, br, target, clientAddr)
 	default:
-		p.relayTUN(conn, br, target, clientAddr)
+		p.relayTUN(conn, br, target, clientAddr, "TUN 透明透传")
 	}
 }
 
@@ -119,7 +131,7 @@ func (p *Proxy) serveTransparentHTTP(conn net.Conn, br *bufio.Reader, target, cl
 // relayTUN keeps non-HTTP (and non-decrypted TLS) traffic working: nothing is
 // modified, the external chain is honoured, and the tunnel is visible in the
 // session list with its byte counts instead of silently disappearing.
-func (p *Proxy) relayTUN(conn net.Conn, br *bufio.Reader, target, clientAddr string) {
+func (p *Proxy) relayTUN(conn net.Conn, br *bufio.Reader, target, clientAddr, reason string) {
 	start := time.Now()
 	rec := &Record{
 		StartedAt:  start,
@@ -146,12 +158,13 @@ func (p *Proxy) relayTUN(conn net.Conn, br *bufio.Reader, target, clientAddr str
 	// Match handleTunnel's status convention so the session list, status
 	// filters and reports treat both tunnel kinds identically.
 	p.Store.Complete(id, func(r *Record) {
-		r.Status, r.Reason = "TUNNEL", "TUN 透明透传"
+		r.Status, r.Reason = "TUNNEL", reason
 	})
 	out := &tunCountingWriter{w: conn}
+	in := &tunCountingWriter{w: up}
 	upDone := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(up, br)
+		_, _ = io.Copy(in, br)
 		if tc, ok := up.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
@@ -163,19 +176,22 @@ func (p *Proxy) relayTUN(conn net.Conn, br *bufio.Reader, target, clientAddr str
 	case <-time.After(2 * time.Second):
 	}
 	p.Store.Complete(id, func(r *Record) {
-		r.RespSize = out.n
+		// Atomic counters: on the 2s bail-out the upload goroutine may still
+		// be finishing, so the record must not race with its byte count.
+		r.ReqSize = int(in.n.Load())
+		r.RespSize = int(out.n.Load())
 		r.Duration = time.Since(start)
 	})
 }
 
 type tunCountingWriter struct {
 	w io.Writer
-	n int
+	n atomic.Int64
 }
 
 func (w *tunCountingWriter) Write(b []byte) (int, error) {
 	n, err := w.w.Write(b)
-	w.n += n
+	w.n.Add(int64(n))
 	return n, err
 }
 

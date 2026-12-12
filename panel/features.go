@@ -52,7 +52,8 @@ type extras struct {
 	// External proxy chain: a JSON settings editor plus a working-status row.
 	upstreamBtn    *widget.Button
 	proxyStateText *widget.Text
-	// Global capture: a JSON settings editor and a start/stop toggle.
+	// Global capture: a JSON settings editor. Opening the device stays an
+	// explicit privileged action (-tun), just like editing the routing table.
 	tunBtn *widget.Button
 	// One-click network tools share the JSON kernel editor.
 	toolsBtn *widget.Button

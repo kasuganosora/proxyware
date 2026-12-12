@@ -102,7 +102,7 @@ func (l *h2DispatchListener) dispatch(c net.Conn) {
 	if peekErr == nil && string(preface) == http2.ClientPreface {
 		// Serve h2c directly; http.Server must never see this connection.
 		defer l.untrack(c)
-		l.proxy.serveHTTP2Conn(&bufferedConn{Conn: c, r: br}, "", "", false)
+		l.proxy.serveHTTP2Conn(&bufferedConn{Conn: c, r: br}, "", "", false, "proxy")
 		return
 	}
 	// Ownership of an HTTP/1 connection moves to net/http once queued.
@@ -126,7 +126,7 @@ func (l *h2DispatchListener) Accept() (net.Conn, error) {
 // serveHTTP2Conn runs one HTTP/2 connection through the shared exchange
 // pipeline. tlsTerminated distinguishes decrypted HTTPS (MITM) from cleartext
 // h2c; defaultHost is the CONNECT authority, used when :authority is missing.
-func (p *Proxy) serveHTTP2Conn(conn net.Conn, defaultHost, clientAddr string, tlsTerminated bool) {
+func (p *Proxy) serveHTTP2Conn(conn net.Conn, defaultHost, clientAddr string, tlsTerminated bool, source string) {
 	defer conn.Close()
 	scheme := "http"
 	if tlsTerminated {
@@ -152,7 +152,7 @@ func (p *Proxy) serveHTTP2Conn(conn net.Conn, defaultHost, clientAddr string, tl
 				MITM:       tlsTerminated,
 				ClientAddr: clientAddr,
 				Host:       host,
-				Source:     "proxy",
+				Source:     source,
 			})
 			p.writeH2ExchangeBack(w, ex, err)
 		}),

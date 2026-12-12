@@ -160,6 +160,9 @@ func (p *Proxy) SetUpstream(cfg UpstreamConfig) error {
 		}
 	}
 	p.upstream.set(clean, parsed)
+	// The upstream endpoint is one of the self addresses the loop guard must
+	// always reach directly, so a chain change refreshes the compiled rules.
+	p.refreshTUNRules()
 	return nil
 }
 
@@ -245,11 +248,11 @@ func (p *Proxy) upstreamProxyURL(req *http.Request) (*url.URL, error) {
 func (p *Proxy) dialUpstream(target string) (net.Conn, error) {
 	cfg, u := p.upstream.snapshot()
 	if !cfg.Enabled || u == nil || cfg.upstreamBypassed(target) {
-		return net.DialTimeout("tcp", target, 8*time.Second)
+		return p.dialOutboundAddr(target, 8*time.Second)
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "socks5", "socks5h":
-		d, err := proxy.FromURL(u, &net.Dialer{Timeout: 8 * time.Second})
+		d, err := proxy.FromURL(u, outboundForward{p: p, timeout: 8 * time.Second})
 		if err != nil {
 			return nil, fmt.Errorf("SOCKS5 上游初始化失败: %w", err)
 		}
@@ -259,7 +262,7 @@ func (p *Proxy) dialUpstream(target string) (net.Conn, error) {
 		}
 		return conn, nil
 	default:
-		conn, err := dialHTTPConnect(u, target)
+		conn, err := p.dialHTTPConnect(u, target)
 		if err != nil {
 			return nil, err
 		}
@@ -270,8 +273,8 @@ func (p *Proxy) dialUpstream(target string) (net.Conn, error) {
 // dialHTTPConnect performs the CONNECT handshake an HTTP upstream expects.
 // net/http's own transport does this for regular requests, but an opaque
 // tunnel has no RoundTrip to hang it on.
-func dialHTTPConnect(u *url.URL, target string) (net.Conn, error) {
-	conn, err := net.DialTimeout("tcp", u.Host, 8*time.Second)
+func (p *Proxy) dialHTTPConnect(u *url.URL, target string) (net.Conn, error) {
+	conn, err := p.dialOutboundAddr(u.Host, 8*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("上游代理 %s 不可达: %w", u.Host, err)
 	}
@@ -334,7 +337,7 @@ func (p *Proxy) ProbeUpstream() error {
 		p.upstream.record(nil)
 		return nil
 	}
-	conn, err := net.DialTimeout("tcp", u.Host, 2*time.Second)
+	conn, err := p.dialOutboundAddr(u.Host, 2*time.Second)
 	if err != nil {
 		err = fmt.Errorf("上游 %s 不可达: %w", u.Host, err)
 		p.upstream.record(err)
@@ -362,6 +365,15 @@ type ProxyStatus struct {
 	TUNState string
 	TUNError string
 	TUNStats TUNStats
+	// TUNEgress is the physical interface self-initiated sockets are bound
+	// to; it is the visible proof that the loop guard is installed.
+	TUNEgress        string
+	TUNInboundRules  int
+	TUNOutboundRules int
+	// Rule counters prove the ordered rule lists fire on real traffic.
+	TUNRuleHits    uint64
+	TUNRuleBlocks  uint64
+	TUNRuleDirects uint64
 }
 
 // Status snapshots the live working state. It never performs network I/O.
@@ -370,15 +382,21 @@ func (p *Proxy) Status() ProxyStatus {
 	_, pac := p.PACConfig()
 	rt := p.TUNStatus()
 	st := ProxyStatus{
-		Running:       p.Running(),
-		Addr:          p.ListenAddr(),
-		Upstream:      cfg,
-		UpstreamState: "直连",
-		PAC:           pac,
-		TUN:           p.TUN(),
-		TUNState:      TUNStatusLabel(rt),
-		TUNError:      rt.Error,
-		TUNStats:      rt.Stats,
+		Running:          p.Running(),
+		Addr:             p.ListenAddr(),
+		Upstream:         cfg,
+		UpstreamState:    "直连",
+		PAC:              pac,
+		TUN:              p.TUN(),
+		TUNState:         TUNStatusLabel(rt),
+		TUNError:         rt.Error,
+		TUNStats:         rt.Stats,
+		TUNEgress:        rt.Egress,
+		TUNInboundRules:  rt.InboundRules,
+		TUNOutboundRules: rt.OutboundRules,
+		TUNRuleHits:      rt.RuleHits,
+		TUNRuleBlocks:    rt.RuleBlocks,
+		TUNRuleDirects:   rt.RuleDirects,
 	}
 	if err := p.ServeError(); err != nil {
 		st.ServeError = err.Error()

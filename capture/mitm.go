@@ -202,7 +202,7 @@ func (p *Proxy) handleMITM(w http.ResponseWriter, r *http.Request) {
 	if err := rw.Flush(); err != nil {
 		return
 	}
-	p.serveMITMConn(client, rw.Reader, host, client.RemoteAddr().String())
+	p.serveMITMConn(client, rw.Reader, host, client.RemoteAddr().String(), "mitm")
 }
 
 // mitmTLSConfig signs certificates for the requested name, preferring SNI
@@ -228,9 +228,10 @@ func (p *Proxy) mitmTLSConfig(host string) (*tls.Config, error) {
 
 // serveMITMConn terminates TLS on an arbitrary net.Conn (a hijacked CONNECT
 // socket or a TUN connection), then serves the decrypted requests through the
-// normal exchange pipeline. pre is a reader that may already hold bytes of
-// the ClientHello; passing it through bufferedConn avoids losing them.
-func (p *Proxy) serveMITMConn(raw net.Conn, pre *bufio.Reader, host, clientAddr string) {
+// normal exchange pipeline. source keeps the captured connection's origin,
+// so is:tun does not lose every HTTPS session; pre is a reader that may
+// already hold bytes of the ClientHello, spliced back via bufferedConn.
+func (p *Proxy) serveMITMConn(raw net.Conn, pre *bufio.Reader, host, clientAddr, source string) {
 	cfg, err := p.mitmTLSConfig(host)
 	if err != nil {
 		return
@@ -249,7 +250,7 @@ func (p *Proxy) serveMITMConn(raw net.Conn, pre *bufio.Reader, host, clientAddr 
 	defer tlsConn.Close()
 
 	if tlsConn.ConnectionState().NegotiatedProtocol == "h2" {
-		p.serveHTTP2Conn(tlsConn, host, clientAddr, true)
+		p.serveHTTP2Conn(tlsConn, host, clientAddr, true, source)
 		return
 	}
 
@@ -277,7 +278,7 @@ func (p *Proxy) serveMITMConn(raw net.Conn, pre *bufio.Reader, host, clientAddr 
 			MITM:       true,
 			ClientAddr: clientAddr,
 			Host:       host,
-			Source:     "mitm",
+			Source:     source,
 		})
 		closeAfter := req.Close
 		writeExchangeStreamResponse(writer, req, ex, exErr, &closeAfter, p)

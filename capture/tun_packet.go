@@ -104,8 +104,8 @@ func tcpSynMSS(opts []byte) uint16 {
 		switch opts[i] {
 		case 0, 1: // EOL, NOP
 			i++
-		case 2: // MSS
-			if i+4 <= len(opts) {
+		case 2: // MSS: kind(1) + length(1) + value(2), length must be 4
+			if i+4 <= len(opts) && opts[i+1] == 4 {
 				return binary.BigEndian.Uint16(opts[i+2 : i+4])
 			}
 			return 0

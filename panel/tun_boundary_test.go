@@ -24,12 +24,13 @@ func TestTUNEditorRoundTripsKernelConfig(t *testing.T) {
 		t.Errorf("editor hint = %q", got)
 	}
 	initial := c.ex.kernelEditor.Value()
-	for _, want := range []string{`"enabled": false`, `"name"`, `"address"`, `"mtu"`, `"dns"`, `"routes"`} {
+	for _, want := range []string{`"enabled": false`, `"name"`, `"address"`, `"mtu"`, `"dns"`, `"routes"`,
+		`"exclude"`, `"interface"`, `"inbound"`, `"outbound"`} {
 		if !strings.Contains(initial, want) {
 			t.Errorf("editor did not prefill %q: %s", want, initial)
 		}
 	}
-	c.ex.kernelEditor.SetValue(`{"enabled":true,"name":"tun-gui","address":"198.18.9.1/24","mtu":1400,"dns":["1.1.1.1"],"routes":["10.0.0.0/8"]}`)
+	c.ex.kernelEditor.SetValue(`{"enabled":true,"name":"tun-gui","address":"198.18.9.1/24","mtu":1400,"dns":["1.1.1.1"],"routes":["10.0.0.0/8"],"exclude":["192.0.2.1"],"inbound":[{"action":"block","ports":["80"]}],"outbound":[{"action":"direct","hosts":["*.example.com"]}]}`)
 	clickButton(t, c, c.ex.kernelSave.ElementID())
 	if c.kernelEditorMode != "" {
 		t.Fatal("editor stayed open after a successful save")
@@ -37,6 +38,9 @@ func TestTUNEditorRoundTripsKernelConfig(t *testing.T) {
 	got := c.proxy.TUN()
 	if !got.Enabled || got.Name != "tun-gui" || got.MTU != 1400 || got.Gateway() != "198.18.9.1" {
 		t.Fatalf("save did not reach the kernel: %+v", got)
+	}
+	if len(got.Exclude) != 1 || len(got.Inbound) != 1 || len(got.Outbound) != 1 {
+		t.Errorf("editor dropped exclusions or rules: %+v", got)
 	}
 	if rt := c.proxy.TUNStatus(); rt.Running || rt.State != "未启动" {
 		t.Errorf("GUI save opened a device: %+v", rt)
@@ -83,6 +87,45 @@ func TestTUNStatusTracksOutOfBandChange(t *testing.T) {
 	st := c.proxy.Status()
 	if st.TUNState != "未启动" || st.TUN.MTU != 1300 {
 		t.Errorf("aggregated status = %+v", st)
+	}
+}
+
+// The physical egress and rule counts are out-of-band kernel state. The
+// working-status row must notice them even when the listener never changes.
+func TestTUNStatusTracksEgressAndRuleCounts(t *testing.T) {
+	c := newKernelController(t)
+	c.setView("stats")
+	c.refresh()
+	first := capture.DefaultTUNConfig()
+	first.Enabled = true
+	first.Exclude = []string{"192.0.2.1"}
+	if err := c.proxy.SetTUN(first); err != nil {
+		t.Fatal(err)
+	}
+	c.syncProxyState()
+	before := c.kernelStateSignature()
+	if c.lastKernelState != before {
+		t.Fatal("signature not settled after the first config")
+	}
+	second := first
+	second.Exclude = []string{"192.0.2.1", "192.0.2.0/24"}
+	second.Inbound = []capture.TUNRule{{Action: capture.TUNRuleDirect, Ports: []string{"443"}}}
+	if err := c.proxy.SetTUN(second); err != nil {
+		t.Fatal(err)
+	}
+	if c.kernelStateSignature() == before {
+		t.Error("kernelStateSignature ignored exclusions and rule counts")
+	}
+	c.syncProxyState()
+	if msg := c.ex.proxyStateText.Text(); !strings.Contains(msg, "TUN") {
+		t.Errorf("status row lost TUN state: %q", msg)
+	}
+	// Saving from the editor must tell the operator which physical interface
+	// the loop guard pinned, or that none could be found.
+	clickButton(t, c, c.ex.tunBtn.ElementID())
+	clickButton(t, c, c.ex.kernelSave.ElementID())
+	if msg := lastMessage(c); !strings.Contains(msg, "出口") {
+		t.Errorf("save feedback hides the egress: %q", msg)
 	}
 }
 

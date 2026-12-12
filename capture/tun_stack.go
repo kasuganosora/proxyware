@@ -46,6 +46,12 @@ type tunStack struct {
 	once    sync.Once
 	writeMu sync.Mutex
 	stats   tunCounters
+	// onExit is set before readLoop starts, so an unexpected device read
+	// failure can be reported to the status row instead of leaving it "运行中".
+	onExit func(error)
+	// inbound is evaluated once per SYN. It reads an immutable atomic
+	// snapshot in the Proxy, so calling it while holding s.mu is safe.
+	inbound func(src, dst [4]byte, sp, dp uint16) string
 }
 
 func newTUNStack(dev tunDevice, mtu int) *tunStack {
@@ -125,10 +131,12 @@ func (s *tunStack) reply(c *tunConn, flags uint8, payload []byte) {
 
 func (s *tunStack) readLoop() {
 	buf := make([]byte, 65535)
+	var readErr error
 	for {
 		n, err := s.dev.Read(buf)
 		if err != nil {
-			return
+			readErr = err
+			break
 		}
 		if n == 0 {
 			continue
@@ -141,6 +149,17 @@ func (s *tunStack) readLoop() {
 			continue
 		}
 		s.handlePacket(pkt)
+	}
+	select {
+	case <-s.closed:
+		return // deliberate shutdown
+	default:
+	}
+	if s.onExit != nil {
+		if readErr == nil {
+			readErr = io.EOF
+		}
+		s.onExit(readErr)
 	}
 }
 
@@ -159,7 +178,22 @@ func (s *tunStack) handlePacket(p tunPacket) {
 			s.stats.dropped.Add(1)
 			return
 		}
+		action := ""
+		if s.inbound != nil {
+			action = s.inbound(p.src, p.dst, p.sp, p.dp)
+		}
+		if action == TUNRuleBlock {
+			// Reply with RST instead of silently dropping: the client gets
+			// "connection refused" rather than waiting for a TCP timeout.
+			s.send(tunPacket{
+				src: p.dst, dst: p.src, sp: p.dp, dp: p.sp,
+				seq: 0, ack: p.seq + 1, flags: tcpRst | tcpAck, window: s.window,
+			})
+			s.stats.dropped.Add(1)
+			return
+		}
 		c = newTUNConn(s, key, p.seq+1, p.mss)
+		c.direct = action == TUNRuleDirect
 		s.conns[key] = c
 		s.stats.conns.Add(1)
 		// SYN -> SYN|ACK. The connection is only Accept()ed after the final
@@ -245,6 +279,9 @@ type tunConn struct {
 	state      int // guarded by stack.mu
 	seq, ack   uint32
 	peerClosed bool
+	// direct is set before the connection is queued on accept; the channel
+	// send establishes happens-before, so the reader needs no lock.
+	direct bool
 
 	readMu  sync.Mutex
 	pending []byte
@@ -362,14 +399,27 @@ func (c *tunConn) hasPending() bool {
 	return len(c.pending) > 0 || len(c.in) > 0
 }
 
+func (c *tunConn) writeDeadlineExceeded() error {
+	if dl, _ := c.writeDL.Load().(time.Time); !dl.IsZero() && !time.Now().Before(dl) {
+		return tunTimeout{}
+	}
+	return nil
+}
+
 func (c *tunConn) Write(b []byte) (int, error) {
-	if dl, _ := c.writeDL.Load().(time.Time); !dl.IsZero() && time.Now().After(dl) {
-		return 0, tunTimeout{}
+	if err := c.writeDeadlineExceeded(); err != nil {
+		return 0, err
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	total := 0
 	for len(b) > 0 {
+		// A deadline set while earlier segments are in flight applies to the
+		// rest of this write too; checking only once at entry silently lets
+		// net/http write past its own timeout.
+		if err := c.writeDeadlineExceeded(); err != nil {
+			return total, err
+		}
 		n := len(b)
 		if uint32(n) > uint32(c.mss) {
 			n = int(c.mss)
@@ -391,6 +441,10 @@ func (c *tunConn) Write(b []byte) (int, error) {
 	}
 	return total, nil
 }
+
+// IsDirect reports an inbound "direct" rule hit: the bytes must be relayed
+// untouched instead of being decrypted or rewritten by the exchange pipeline.
+func (c *tunConn) IsDirect() bool { return c.direct }
 
 func (c *tunConn) LocalAddr() net.Addr {
 	return tunAddr{ip: c.tuple.dst, port: c.tuple.dp}
