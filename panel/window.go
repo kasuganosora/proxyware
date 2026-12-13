@@ -185,6 +185,9 @@ type Controller struct {
 	// caDir is resolved from -ca-dir (or the default config dir) so a GUI
 	// MITM toggle reuses exactly the CA the CLI would have created.
 	caDir string
+	// controlAPI is the loopback control plane address from -api-addr. Empty
+	// means the control plane is off; the setup copy is its GUI visibility.
+	controlAPI string
 
 	// htmlWarnings are the non-fatal HTML parse findings from frameHTML.
 	// They live on the controller so the status line keeps reporting them
@@ -1005,6 +1008,11 @@ func (c *Controller) CopyProxySetup() {
 		savePath = "未开启"
 	}
 	fmt.Fprintf(&b, "自动保存 %s · 已写入 %d 次\n", savePath, c.store.AutoSaveWrites())
+	if c.controlAPI != "" {
+		fmt.Fprintf(&b, "控制 API：http://%s/api/capabilities（本机 REST / MCP 能力表）\n", c.controlAPI)
+	} else {
+		b.WriteString("控制 API：未启用（加 -api-addr 或 -mcp）\n")
+	}
 	c.copyText(b.String(), "代理 / CA 信息")
 }
 
@@ -1135,6 +1143,12 @@ func (c *Controller) SetCADir(path string) {
 	} else {
 		c.caDir = ".proxyware-ca"
 	}
+}
+
+// SetControlAPI records the optional loopback control plane address so the
+// copied setup text tells the operator where the REST capability list lives.
+func (c *Controller) SetControlAPI(addr string) {
+	c.controlAPI = strings.TrimSpace(addr)
 }
 
 // SetAutoSaveEnabled reconciles the GUI with a Store configured by CLI flags.

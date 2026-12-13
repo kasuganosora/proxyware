@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"proxyware/capture"
@@ -27,6 +28,26 @@ import (
 
 	ui "github.com/kasuganosora/ui"
 )
+
+// statusWriter resolves the destination on every Write instead of capturing
+// os.Stdout at startup. CLI tests swap os.Stdout for a pipe to capture output,
+// and MCP stdio mode needs stdout reserved for JSON-RPC; both work without a
+// second output API.
+type statusWriter struct{ mcp bool }
+
+func (w statusWriter) Write(p []byte) (int, error) {
+	if w.mcp {
+		return os.Stderr.Write(p)
+	}
+	return os.Stdout.Write(p)
+}
+
+var statusOut io.Writer = statusWriter{}
+
+// controlPlane is written once at startup and only read afterwards; an
+// atomic pointer keeps the status printer race-free without changing every
+// CLI test that calls printProxyStatus directly.
+var controlPlane atomic.Pointer[controlServer]
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8888", "代理监听地址")
@@ -104,11 +125,19 @@ func main() {
 	spoolDir := flag.String("spool-dir", "", "把超过预览上限的完整响应体落盘到该目录")
 
 	headless := flag.Bool("headless", false, "无图形界面：仅启动代理并等待 Ctrl+C（跨平台可用）")
+	apiAddr := flag.String("api-addr", "", "启用本地控制 API（仅本机监听），如 127.0.0.1:8899")
+	apiToken := flag.String("api-token", "", "控制 API 的 Bearer 凭据（留空表示不鉴权）")
+	mcpMode := flag.Bool("mcp", false, "以 MCP stdio 模式运行：stdout 专供 JSON-RPC，日志走 stderr")
 	systemGuide := flag.Bool("system-proxy-guide", false, "打印系统代理 / PAC 配置命令")
 	setupGuide := flag.Bool("setup-guide", false, "打印其它设备接入地址、CA 下载页与 PAC 地址")
 	applySystem := flag.Bool("apply-system-proxy", false, "显式修改系统代理设置（需管理员权限）")
 	restoreSystem := flag.Bool("restore-system-proxy", false, "关闭先前设置的系统代理后退出")
 	flag.Parse()
+	// Must happen before the first print: any stdout line outside the JSON-RPC
+	// stream would make an MCP client fail to parse the handshake.
+	if *mcpMode {
+		statusOut = statusWriter{mcp: true}
+	}
 	// -throttle defaults to "off", which is not an explicit operator choice.
 	// Feeding a non-empty default into configureProxy would reset the
 	// throttle loaded from -import-config on every startup.
@@ -128,7 +157,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "关闭系统代理失败：%v\n", err)
 			os.Exit(1)
 		}
-		fmt.Println("系统代理已关闭")
+		fmt.Fprintln(statusOut, "系统代理已关闭")
 		return
 	}
 
@@ -147,8 +176,8 @@ func main() {
 			os.Exit(1)
 		}
 		cfg.Exclude = capture.TUNExclusionsFor(cfg, *addr, *upstreamURL)
-		fmt.Print(capture.TUNGuide(cfg))
-		fmt.Printf("规则动作：%s\n", strings.Join(capture.TUNRuleActions(), " / "))
+		fmt.Fprint(statusOut, capture.TUNGuide(cfg))
+		fmt.Fprintf(statusOut, "规则动作：%s\n", strings.Join(capture.TUNRuleActions(), " / "))
 		return
 	}
 	if *systemGuide && !*applySystem {
@@ -182,7 +211,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "导入 HAR 失败：%v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("已导入 %d 条 HAR 会话\n", n)
+		fmt.Fprintf(statusOut, "已导入 %d 条 HAR 会话\n", n)
 	}
 
 	proxy := capture.NewProxy(*addr, store)
@@ -193,7 +222,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "加载配置集失败：%v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("已加载配置集 %s\n", *importConfig)
+		fmt.Fprintf(statusOut, "已加载配置集 %s\n", *importConfig)
 	}
 	if err := configureProxy(proxy, proxyOptions{
 		InsecureUpstream: *insecureUpstream,
@@ -235,6 +264,26 @@ func main() {
 		os.Exit(1)
 	}
 	defer proxy.Stop()
+
+	// The control plane and the MCP stdio transport share one capability
+	// table. Both are optional; neither changes how traffic is captured.
+	control := newControlServer(proxy, store, *apiToken)
+	control.mcpEnabled = *mcpMode
+	controlPlane.Store(control)
+	controlAddr := ""
+	if *apiAddr != "" {
+		ln, err := listenControl(control, *apiAddr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "控制 API 启动失败：", err)
+			os.Exit(1)
+		}
+		defer ln.Close()
+		controlAddr = ln.Addr().String()
+		go func() { _ = http.Serve(ln, control.Handler()) }()
+		fmt.Fprintf(statusOut, "控制 API：http://%s/api/capabilities（%d 项能力）\n",
+			controlAddr, len(control.caps))
+	}
+
 	// The device is a process-owned resource. Routes are never installed by
 	// this program, so closing it on exit leaves the routing table untouched.
 	if *tunEnable {
@@ -243,8 +292,8 @@ func main() {
 			os.Exit(1)
 		}
 		defer proxy.StopTUN()
-		fmt.Printf("TUN 全局捕获已启动：%s\n", proxy.TUNStatus().Name)
-		fmt.Println("路由未自动修改；执行 -tun-guide 查看需手动添加的命令。")
+		fmt.Fprintf(statusOut, "TUN 全局捕获已启动：%s\n", proxy.TUNStatus().Name)
+		fmt.Fprintln(statusOut, "路由未自动修改；执行 -tun-guide 查看需手动添加的命令。")
 	}
 
 	if *exportConfig != "" {
@@ -252,7 +301,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "导出配置集失败：%v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("已导出配置集 %s\n", *exportConfig)
+		fmt.Fprintf(statusOut, "已导出配置集 %s\n", *exportConfig)
 	}
 
 	sysCfg, err := capture.SystemProxyConfigFromAddr(proxy.ListenAddr())
@@ -263,7 +312,7 @@ func main() {
 	// Serving a PAC file is read-only and harmless, so it is always on.
 	proxy.EnablePAC(sysCfg)
 	if *setupGuide {
-		fmt.Print(capture.OnboardingGuide(proxy.OnboardingInfo()))
+		fmt.Fprint(statusOut, capture.OnboardingGuide(proxy.OnboardingInfo()))
 		return
 	}
 	if *caPEM != "" {
@@ -276,7 +325,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "写入 CA 证书失败：%v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("CA 证书已写入 %s\n", *caPEM)
+		fmt.Fprintf(statusOut, "CA 证书已写入 %s\n", *caPEM)
 	}
 	if *wsSend != "" {
 		if err := sendWSFrameFlag(proxy, *wsSend); err != nil {
@@ -285,12 +334,23 @@ func main() {
 		}
 	}
 	if *applySystem {
-		fmt.Print(capture.SystemProxyGuide(sysCfg))
+		fmt.Fprint(statusOut, capture.SystemProxyGuide(sysCfg))
 		if err := capture.ApplySystemProxy(sysCfg); err != nil {
 			fmt.Fprintf(os.Stderr, "设置系统代理失败：%v\n", err)
 			os.Exit(1)
 		}
-		fmt.Println("系统代理已启用；退出前可执行 -restore-system-proxy 关闭。")
+		fmt.Fprintln(statusOut, "系统代理已启用；退出前可执行 -restore-system-proxy 关闭。")
+	}
+
+	if *mcpMode {
+		fmt.Fprintf(statusOut, "Proxyware MCP 已就绪，代理监听 %s · %d 项工具 · 控制面 %s\n",
+			proxy.ListenAddr(), len(control.caps),
+			map[bool]string{true: controlAddr, false: "未启用"}[controlAddr != ""])
+		if err := runMCP(control, os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "MCP 运行出错：", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if *check {
@@ -315,7 +375,7 @@ func main() {
 		if addr := up.ShortURL(); addr != "" {
 			chain += " " + addr
 		}
-		fmt.Printf("Proxyware 无界面模式，代理监听 %s · 上游 %s\nPAC：%s\n按 Ctrl+C 退出\n",
+		fmt.Fprintf(statusOut, "Proxyware 无界面模式，代理监听 %s · 上游 %s\nPAC：%s\n按 Ctrl+C 退出\n",
 			proxy.ListenAddr(), chain, sysCfg.PACURL)
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, os.Interrupt)
@@ -326,7 +386,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "代理监听异常退出：%v\n", err)
 			os.Exit(1)
 		}
-		fmt.Println("\n正在停止代理…")
+		fmt.Fprintln(statusOut, "\n正在停止代理…")
 		return
 	}
 
@@ -352,6 +412,7 @@ func main() {
 	// -mitm path uses, or enabling decryption from the window would silently
 	// create a second certificate the client was never told to trust.
 	ctl.SetCADir(resolveCADir(*caDir))
+	ctl.SetControlAPI(controlAddr)
 	app.SetOnLayout(ctl.Layout)
 
 	if !*noSelftest {
@@ -361,12 +422,12 @@ func main() {
 		}()
 	}
 
-	fmt.Printf("Proxyware 已启动，代理监听 %s\n", proxy.ListenAddr())
-	fmt.Printf("把客户端代理设为该地址即可抓包；PAC：%s\n", sysCfg.PACURL)
+	fmt.Fprintf(statusOut, "Proxyware 已启动，代理监听 %s\n", proxy.ListenAddr())
+	fmt.Fprintf(statusOut, "把客户端代理设为该地址即可抓包；PAC：%s\n", sysCfg.PACURL)
 	if proxy.MITMEnabled() {
-		fmt.Println("HTTPS 解密已启用；未匹配的 CONNECT 仍以隧道透传。")
+		fmt.Fprintln(statusOut, "HTTPS 解密已启用；未匹配的 CONNECT 仍以隧道透传。")
 	} else {
-		fmt.Println("HTTPS 走 CONNECT 隧道（加 -mitm 可开启解密）。")
+		fmt.Fprintln(statusOut, "HTTPS 走 CONNECT 隧道（加 -mitm 可开启解密）。")
 	}
 	if err := app.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "运行出错：%v\n", err)
@@ -382,7 +443,7 @@ func printSystemProxyGuide(addr string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Print(capture.SystemProxyGuide(cfg))
+	fmt.Fprint(statusOut, capture.SystemProxyGuide(cfg))
 	return nil
 }
 
@@ -619,7 +680,7 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 			return fmt.Errorf("启用 HTTPS 解密失败: %w", err)
 		}
 		p.SetMITMHosts(splitList(o.MITMHosts), splitList(o.MITMBypass))
-		fmt.Println(p.CA().InstallGuide())
+		fmt.Fprintln(statusOut, p.CA().InstallGuide())
 	}
 	if o.NoCaching {
 		p.SetNoCaching(true)
@@ -681,7 +742,7 @@ func sendWSFrameFlag(p *capture.Proxy, raw string) error {
 	if err := p.InjectWSFrame(id, parts[1], parts[2]); err != nil {
 		return err
 	}
-	fmt.Printf("已提交 WS 帧注入到 #%d\n", id)
+	fmt.Fprintf(statusOut, "已提交 WS 帧注入到 #%d\n", id)
 	return nil
 }
 
@@ -728,7 +789,7 @@ func applyStoreOptions(store *capture.Store, opts storeOptions) error {
 		if err != nil {
 			return fmt.Errorf("导入 %s 失败: %w", opts.Import, err)
 		}
-		fmt.Printf("已导入 %d 条会话（%s）\n", n, opts.Import)
+		fmt.Fprintf(statusOut, "已导入 %d 条会话（%s）\n", n, opts.Import)
 	}
 	if opts.AutoSave {
 		path := opts.SessionFile
@@ -738,7 +799,7 @@ func applyStoreOptions(store *capture.Store, opts storeOptions) error {
 		if err := store.EnableAutoSave(path); err != nil {
 			return fmt.Errorf("开启自动保存失败: %w", err)
 		}
-		fmt.Printf("自动保存已开启：%s\n", path)
+		fmt.Fprintf(statusOut, "自动保存已开启：%s\n", path)
 	}
 	return nil
 }
@@ -781,7 +842,7 @@ type replayOptions struct {
 func printProxyStatus(p *capture.Proxy) {
 	_ = p.ProbeUpstream()
 	s := p.Status()
-	fmt.Printf("代理状态：%s · %s\n", s.StateLabel(), s.Addr)
+	fmt.Fprintf(statusOut, "代理状态：%s · %s\n", s.StateLabel(), s.Addr)
 	upstream := s.Upstream.Kind()
 	if addr := s.Upstream.ShortURL(); addr != "" {
 		upstream += " " + addr
@@ -790,36 +851,36 @@ func printProxyStatus(p *capture.Proxy) {
 	// reachable-but-misconfigured chain is not read as fully verified.
 	// A direct chain has nothing to probe, so avoid printing "直连 · 直连".
 	if s.Upstream.Enabled && s.Upstream.URL != "" {
-		fmt.Printf("上游链路：%s · %s（TCP 探测）\n", upstream, s.UpstreamState)
+		fmt.Fprintf(statusOut, "上游链路：%s · %s（TCP 探测）\n", upstream, s.UpstreamState)
 	} else {
-		fmt.Printf("上游链路：%s\n", upstream)
+		fmt.Fprintf(statusOut, "上游链路：%s\n", upstream)
 	}
 	if s.UpstreamError != "" {
-		fmt.Printf("上游异常：%s\n", s.UpstreamError)
+		fmt.Fprintf(statusOut, "上游异常：%s\n", s.UpstreamError)
 	}
 	if n := len(s.Upstream.Bypass); n > 0 {
-		fmt.Printf("上游绕过：%d 个主机\n", n)
+		fmt.Fprintf(statusOut, "上游绕过：%d 个主机\n", n)
 	}
-	fmt.Printf("PAC 服务：%s\n", map[bool]string{true: "已开启", false: "未开启"}[s.PAC])
+	fmt.Fprintf(statusOut, "PAC 服务：%s\n", map[bool]string{true: "已开启", false: "未开启"}[s.PAC])
 	onboard := p.OnboardingInfo()
-	fmt.Printf("设备接入：%s · CA %s\n", onboard.GuideURL,
+	fmt.Fprintf(statusOut, "设备接入：%s · CA %s\n", onboard.GuideURL,
 		map[bool]string{true: "可下载", false: "未启用解密"}[onboard.MITMEnabled])
-	fmt.Printf("客户端证书：%d 个 mTLS 主机规则 · 命中 %d 次\n", s.ClientCerts, s.ClientCertsMatched)
-	fmt.Printf("WebSocket 帧注入规则：%d 条\n", s.WSFrameRules)
+	fmt.Fprintf(statusOut, "客户端证书：%d 个 mTLS 主机规则 · 命中 %d 次\n", s.ClientCerts, s.ClientCertsMatched)
+	fmt.Fprintf(statusOut, "WebSocket 帧注入规则：%d 条\n", s.WSFrameRules)
 	// TUN is optional: print its state, the device name and packet counters
 	// without probing or opening anything in -check mode.
 	rt := p.TUNStatus()
 	if s.TUN.Enabled {
-		fmt.Printf("TUN 模式：%s · %s\n", capture.TUNStatusLabel(rt), s.TUN.Address)
+		fmt.Fprintf(statusOut, "TUN 模式：%s · %s\n", capture.TUNStatusLabel(rt), s.TUN.Address)
 	} else {
-		fmt.Printf("TUN 模式：%s\n", capture.TUNStatusLabel(rt))
+		fmt.Fprintf(statusOut, "TUN 模式：%s\n", capture.TUNStatusLabel(rt))
 	}
 	if rt.Name != "" {
-		fmt.Printf("TUN 设备：%s\n", rt.Name)
+		fmt.Fprintf(statusOut, "TUN 设备：%s\n", rt.Name)
 	}
-	fmt.Printf("TUN 计数：收 %d 包 / 发 %d 包 · 连接 %d · 丢弃 %d\n",
+	fmt.Fprintf(statusOut, "TUN 计数：收 %d 包 / 发 %d 包 · 连接 %d · 丢弃 %d\n",
 		s.TUNStats.PacketsIn, s.TUNStats.PacketsOut, s.TUNStats.Connections, s.TUNStats.Dropped)
-	fmt.Printf("TUN UDP：收 %d / 发 %d · DNS %d · 丢弃 %d · QUIC 阻断 %d\n",
+	fmt.Fprintf(statusOut, "TUN UDP：收 %d / 发 %d · DNS %d · 丢弃 %d · QUIC 阻断 %d\n",
 		s.TUNStats.UDPPacketsIn, s.TUNStats.UDPPacketsOut, s.TUNStats.DNSQueries,
 		s.TUNStats.UDPDropped, s.TUNStats.QUICBlocked)
 	if s.TUN.Enabled {
@@ -827,24 +888,29 @@ func printProxyStatus(p *capture.Proxy) {
 		if egress == "" {
 			egress = "未探测到"
 		}
-		fmt.Printf("TUN 出站防护：物理出口 %s · 排除 %d · 进站规则 %d · 出站规则 %d\n",
+		fmt.Fprintf(statusOut, "TUN 出站防护：物理出口 %s · 排除 %d · 进站规则 %d · 出站规则 %d\n",
 			egress, len(s.TUN.Exclude), s.TUNInboundRules, s.TUNOutboundRules)
-		fmt.Printf("TUN 规则命中：进站 %d · 出站 direct %d / block %d\n",
+		fmt.Fprintf(statusOut, "TUN 规则命中：进站 %d · 出站 direct %d / block %d\n",
 			s.TUNRuleHits, s.TUNRuleDirects, s.TUNRuleBlocks)
 	}
 	if s.TUNError != "" {
-		fmt.Printf("TUN 异常：%s\n", s.TUNError)
+		fmt.Fprintf(statusOut, "TUN 异常：%s\n", s.TUNError)
 	}
 	if !capture.TUNSupported() {
-		fmt.Println("TUN 提示：当前平台需要第三方驱动，本程序不自动安装")
+		fmt.Fprintln(statusOut, "TUN 提示：当前平台需要第三方驱动，本程序不自动安装")
 	}
 	if s.TUN.Enabled && !rt.Running {
 		if err := p.ProbeTUN(); err != nil {
-			fmt.Printf("TUN 未启动原因：%v\n", err)
+			fmt.Fprintf(statusOut, "TUN 未启动原因：%v\n", err)
 		}
 	}
 	if s.ServeError != "" {
-		fmt.Printf("监听异常：%s\n", s.ServeError)
+		fmt.Fprintf(statusOut, "监听异常：%s\n", s.ServeError)
+	}
+	if cp := controlPlane.Load(); cp != nil {
+		fmt.Fprintf(statusOut, "控制 API：%d 项能力 · 调用 %d 次（写 %d / 失败 %d / 拒绝 %d）· MCP %s\n",
+			len(cp.caps), cp.calls.Load(), cp.writes.Load(), cp.errors.Load(), cp.rejected.Load(),
+			map[bool]string{true: "已启用", false: "未启用"}[cp.mcpEnabled])
 	}
 }
 
@@ -864,7 +930,7 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 			fmt.Fprintf(os.Stderr, "找不到筛选预设 %q\n", opts.FilterPreset)
 			return 1
 		}
-		fmt.Printf("筛选预设 %q → %s\n", opts.FilterPreset, query)
+		fmt.Fprintf(statusOut, "筛选预设 %q → %s\n", opts.FilterPreset, query)
 		opts.Filter = query
 	}
 	// Mutations come before the snapshot so -filter / -report see the same
@@ -884,18 +950,18 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 		if !change.on {
 			verb = "已取消置顶"
 		}
-		fmt.Printf("%s #%d\n", verb, change.id)
+		fmt.Fprintf(statusOut, "%s #%d\n", verb, change.id)
 	}
 	records := store.Snapshot()
-	fmt.Printf("代理 %s 抓取到 %d 条会话：\n", proxy.ListenAddr(), len(records))
+	fmt.Fprintf(statusOut, "代理 %s 抓取到 %d 条会话：\n", proxy.ListenAddr(), len(records))
 	if t := proxy.Throttle(); t.Enabled() {
-		fmt.Printf("网络节流：%s\n", t.Label())
+		fmt.Fprintf(statusOut, "网络节流：%s\n", t.Label())
 	}
 	if tools := proxy.Tools(); len(tools) > 0 {
-		fmt.Printf("网络工具：%s\n", strings.Join(tools, " · "))
+		fmt.Fprintf(statusOut, "网络工具：%s\n", strings.Join(tools, " · "))
 	}
 	for _, r := range records {
-		fmt.Printf("  #%-2d %-7s %-42s %-10s %-9s %s\n",
+		fmt.Fprintf(statusOut, "  #%-2d %-7s %-42s %-10s %-9s %s\n",
 			r.ID, r.Method, truncate(r.Target(), 42), r.StatusLabel(),
 			r.SizeLabel(), r.DurationLabel())
 	}
@@ -912,7 +978,7 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 		return 1
 	}
 	if opts.Timing {
-		fmt.Print(timingTable(records))
+		fmt.Fprint(statusOut, timingTable(records))
 	}
 	if opts.Snippet != "" {
 		text, err := requestSnippet(store, records, opts.Snippet, opts.SnippetID)
@@ -920,7 +986,7 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 			fmt.Fprintf(os.Stderr, "错误：%v\n", err)
 			return 1
 		}
-		fmt.Print(text)
+		fmt.Fprint(statusOut, text)
 	}
 	if opts.Filter != "" {
 		if code := printFilteredSessions(records, opts.Filter); code != 0 {
@@ -949,25 +1015,25 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 			fmt.Fprintf(os.Stderr, "导出 CSV 失败：%v\n", err)
 			return 1
 		}
-		fmt.Printf("已导出 CSV：%s\n", opts.ReportCSV)
+		fmt.Fprintf(statusOut, "已导出 CSV：%s\n", opts.ReportCSV)
 	}
 	if opts.ReportMD != "" {
 		if _, err := store.ExportMarkdown(opts.ReportMD); err != nil {
 			fmt.Fprintf(os.Stderr, "导出报告失败：%v\n", err)
 			return 1
 		}
-		fmt.Printf("已导出报告：%s\n", opts.ReportMD)
+		fmt.Fprintf(statusOut, "已导出报告：%s\n", opts.ReportMD)
 	}
 	if opts.DeleteMatching != "" {
 		n := store.DeleteMatching(capture.ParseFilter(opts.DeleteMatching))
-		fmt.Printf("按 %q 删除了 %d 条会话（剩余 %d）\n", opts.DeleteMatching, n, store.Len())
+		fmt.Fprintf(statusOut, "按 %q 删除了 %d 条会话（剩余 %d）\n", opts.DeleteMatching, n, store.Len())
 	}
 	if opts.FlushAutoSave {
 		if err := store.FlushAutoSave(); err != nil {
 			fmt.Fprintf(os.Stderr, "立即保存失败：%v\n", err)
 			return 1
 		}
-		fmt.Printf("自动保存已写出：%s（累计 %d 次）\n",
+		fmt.Fprintf(statusOut, "自动保存已写出：%s（累计 %d 次）\n",
 			store.AutoSavePath(), store.AutoSaveWrites())
 	}
 	return 0
@@ -1029,14 +1095,14 @@ func timingTable(records []capture.Record) string {
 // row against Record.Matches: the two query entry points must never disagree.
 func printFilteredSessions(records []capture.Record, query string) int {
 	matched := capture.FilterRecords(records, query)
-	fmt.Printf("筛选 %q 命中 %d / %d 条：\n", query, len(matched), len(records))
+	fmt.Fprintf(statusOut, "筛选 %q 命中 %d / %d 条：\n", query, len(matched), len(records))
 	for i := range matched {
 		r := &matched[i]
 		if !r.Matches(query) {
 			fmt.Fprintf(os.Stderr, "错误：FilterRecords 与 Record.Matches 对 #%d 的判断不一致\n", r.ID)
 			return 1
 		}
-		fmt.Printf("  #%-2d %-7s %-42s %-10s %-9s %s\n",
+		fmt.Fprintf(statusOut, "  #%-2d %-7s %-42s %-10s %-9s %s\n",
 			r.ID, r.Method, truncate(r.Target(), 42), r.StatusLabel(),
 			r.SizeLabel(), r.DurationLabel())
 	}
@@ -1070,7 +1136,7 @@ func printSessionDiff(store *capture.Store, spec string) int {
 		fmt.Fprintf(os.Stderr, "错误：找不到会话 #%d\n", ids[1])
 		return 1
 	}
-	fmt.Print(capture.DiffText(a, b))
+	fmt.Fprint(statusOut, capture.DiffText(a, b))
 	return 0
 }
 
@@ -1109,7 +1175,7 @@ func composeFromCLI(proxy *capture.Proxy, opts replayOptions) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("已构造请求并生成会话 #%d（%s %s）\n", id,
+	fmt.Fprintf(statusOut, "已构造请求并生成会话 #%d（%s %s）\n", id,
 		strings.ToUpper(method), spec.URL)
 	return nil
 }
@@ -1152,11 +1218,11 @@ func replayFromCLI(store *capture.Store, proxy *capture.Proxy, opts replayOption
 		spec.Body = []byte(opts.Body)
 	}
 
-	fmt.Printf("回放 #%d → %s %s", opts.ID, strings.ToUpper(spec.Method), target)
+	fmt.Fprintf(statusOut, "回放 #%d → %s %s", opts.ID, strings.ToUpper(spec.Method), target)
 	if opts.URL == "" {
-		fmt.Print("（自测源站已关闭，改用本地回显源站）")
+		fmt.Fprint(statusOut, "（自测源站已关闭，改用本地回显源站）")
 	}
-	fmt.Println()
+	fmt.Fprintln(statusOut)
 
 	batch := capture.ReplayBatchOptions{
 		Count:       opts.ReplayCount,
@@ -1167,7 +1233,7 @@ func replayFromCLI(store *capture.Store, proxy *capture.Proxy, opts replayOption
 		return err
 	}
 	if batch.Count > 1 {
-		fmt.Printf("  高级重复：%d 次 · 间隔 %dms · 并发 %d\n",
+		fmt.Fprintf(statusOut, "  高级重复：%d 次 · 间隔 %dms · 并发 %d\n",
 			batch.Count, batch.Interval/time.Millisecond, batch.Concurrency)
 		ids, err := proxy.ReplayBatch(spec, batch)
 		var bad int
@@ -1176,7 +1242,7 @@ func replayFromCLI(store *capture.Store, proxy *capture.Proxy, opts replayOption
 			if !ok {
 				continue
 			}
-			fmt.Printf("  #%-2d %-7s %-42s %-10s %-9s %s\n",
+			fmt.Fprintf(statusOut, "  #%-2d %-7s %-42s %-10s %-9s %s\n",
 				out.ID, out.Method, truncate(out.Target(), 42), out.StatusLabel(),
 				out.SizeLabel(), out.DurationLabel())
 			if out.Status != "200" {
@@ -1200,13 +1266,13 @@ func replayFromCLI(store *capture.Store, proxy *capture.Proxy, opts replayOption
 		return err
 	}
 	out, _ := store.Get(id)
-	fmt.Printf("  #%-2d %-7s %-42s %-10s %-9s %s\n",
+	fmt.Fprintf(statusOut, "  #%-2d %-7s %-42s %-10s %-9s %s\n",
 		out.ID, out.Method, truncate(out.Target(), 42), out.StatusLabel(),
 		out.SizeLabel(), out.DurationLabel())
 	if out.Status != "200" {
 		return fmt.Errorf("回放响应异常：%s %s", out.Status, out.Err)
 	}
-	fmt.Printf("  回放来源 #%d，响应：%s\n", out.ReplayOf, truncate(out.RespBody, 100))
+	fmt.Fprintf(statusOut, "  回放来源 #%d，响应：%s\n", out.ReplayOf, truncate(out.RespBody, 100))
 	return nil
 }
 
