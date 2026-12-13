@@ -252,15 +252,16 @@ func (p *Proxy) PACConfig() (SystemProxyConfig, bool) {
 
 func (p *Proxy) handle(w http.ResponseWriter, r *http.Request) {
 	// Local control endpoints belong to the proxy itself, never to an origin.
-	// In forward-proxy mode an absolute-form GET on the same path is a real
-	// forward request and must reach the exchange pipeline instead.
-	if r.Method == http.MethodGet && !r.URL.IsAbs() && r.URL.Path == "/proxy.pac" {
+	// Absolute-form forward-proxy requests, and origin-form requests naming a
+	// real Host, must reach the exchange pipeline instead of being shadowed.
+	local := !r.URL.IsAbs() && isLocalControlHost(r.Host)
+	if local && r.Method == http.MethodGet && r.URL.Path == "/proxy.pac" {
 		if c, ok := p.PACConfig(); ok {
 			ServePAC(c)(w, r)
 			return
 		}
 	}
-	if IsOnboardingPath(r) {
+	if local && IsOnboardingPath(r) {
 		p.serveOnboarding(w, r)
 		return
 	}

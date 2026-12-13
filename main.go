@@ -681,7 +681,7 @@ func sendWSFrameFlag(p *capture.Proxy, raw string) error {
 	if err := p.InjectWSFrame(id, parts[1], parts[2]); err != nil {
 		return err
 	}
-	fmt.Printf("已排队注入 WS 帧到 #%d\n", id)
+	fmt.Printf("已提交 WS 帧注入到 #%d\n", id)
 	return nil
 }
 

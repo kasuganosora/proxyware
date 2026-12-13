@@ -60,6 +60,7 @@ type wsFrameState struct {
 	pending map[int][]wsInjection             // record ID -> queue, drained by the relay
 	applied map[string]bool                   // identities of "once" rules already queued
 	outputs map[int]map[string]*wsFrameOutput // live relay writers by id/direction
+	live    map[int]bool                      // upgraded sessions; rejects stale injections
 }
 
 func (r WSFrameRule) normalised() WSFrameRule {
@@ -140,23 +141,32 @@ func (p *Proxy) queueWSInjections(id int, host string) {
 	if p.wsFrames.applied == nil {
 		p.wsFrames.applied = make(map[string]bool)
 	}
+	if p.wsFrames.live == nil {
+		p.wsFrames.live = make(map[int]bool)
+	}
+	p.wsFrames.live[id] = true
 	key := strings.ToLower(hostOnly(host))
-	p.enqueueWSRules(id, key, true)
+	p.enqueueWSRules(id, key, true, "")
 }
 
-// repeatWSInjections is called before every forwarded frame. Only rules with
-// once=false repeat; a once=true rule was already queued at handshake time.
-func (p *Proxy) repeatWSInjections(id int, host string) {
+// repeatWSInjections is called before every forwarded frame by one relay.
+// Only rules with once=false repeat; a once=true rule was already queued at
+// handshake time. direction scopes the queue to this relay: both relays call
+// this on the same session, so enqueuing "both" here would leave a second
+// copy in the peer's queue and duplicate every injection.
+func (p *Proxy) repeatWSInjections(id int, host, direction string) {
 	p.wsFrames.mu.Lock()
 	defer p.wsFrames.mu.Unlock()
 	if p.wsFrames.pending == nil {
 		p.wsFrames.pending = make(map[int][]wsInjection)
 	}
-	p.enqueueWSRules(id, strings.ToLower(hostOnly(host)), false)
+	p.enqueueWSRules(id, strings.ToLower(hostOnly(host)), false, direction)
 }
 
-// enqueueWSRules must be called with wsFrames.mu held.
-func (p *Proxy) enqueueWSRules(id int, host string, onceOnly bool) {
+// enqueueWSRules must be called with wsFrames.mu held. An empty direction
+// filter means "every direction" (handshake-time rules); a relay passes its
+// own direction so the two relays cannot cross-feed each other's queue.
+func (p *Proxy) enqueueWSRules(id int, host string, onceOnly bool, direction string) {
 	for _, r := range p.wsFrames.rules {
 		if r.Once != onceOnly {
 			continue
@@ -178,6 +188,9 @@ func (p *Proxy) enqueueWSRules(id int, host string, onceOnly bool) {
 			dirs = []string{"client", "server"}
 		}
 		for _, d := range dirs {
+			if direction != "" && d != direction {
+				continue
+			}
 			p.wsFrames.pending[id] = append(p.wsFrames.pending[id], wsInjection{
 				direction: d, opcode: uint8(r.Opcode), payload: []byte(r.Payload),
 			})
@@ -198,6 +211,10 @@ func (p *Proxy) registerWSOutput(id int, direction string, out *wsFrameOutput) {
 	if p.wsFrames.outputs == nil {
 		p.wsFrames.outputs = make(map[int]map[string]*wsFrameOutput)
 	}
+	if p.wsFrames.live == nil {
+		p.wsFrames.live = make(map[int]bool)
+	}
+	p.wsFrames.live[id] = true
 	if p.wsFrames.outputs[id] == nil {
 		p.wsFrames.outputs[id] = make(map[string]*wsFrameOutput)
 	}
@@ -236,8 +253,13 @@ func (p *Proxy) InjectWSFrame(sessionID int, direction, payload string) error {
 		out = dirs[dir]
 	}
 	if out == nil {
-		// No relay yet (handshake still in flight) or the socket already
-		// closed: keep the queue semantics so nothing is silently lost.
+		// No relay yet (handshake still in flight): keep the queue semantics
+		// so nothing is silently lost. A session that never upgraded (or has
+		// already closed) must fail loudly instead of leaking a dead queue.
+		if !p.wsFrames.live[sessionID] {
+			p.wsFrames.mu.Unlock()
+			return fmt.Errorf("WS 会话 #%d 不存在或已结束", sessionID)
+		}
 		if p.wsFrames.pending == nil {
 			p.wsFrames.pending = make(map[int][]wsInjection)
 		}
@@ -294,6 +316,8 @@ func (p *Proxy) forgetWSInjections(id int) {
 	p.wsFrames.mu.Lock()
 	defer p.wsFrames.mu.Unlock()
 	delete(p.wsFrames.pending, id)
+	delete(p.wsFrames.live, id)
+	delete(p.wsFrames.outputs, id)
 	prefix := fmt.Sprintf("%d|", id)
 	for k := range p.wsFrames.applied {
 		if strings.HasPrefix(k, prefix) {

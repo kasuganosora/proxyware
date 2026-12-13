@@ -267,6 +267,31 @@ func TestClientCertRulesRoundTripThroughConfigSet(t *testing.T) {
 	}
 }
 
+// With one rule installed, the no-host fallback must not become "send it
+// everywhere": a client certificate for an internal origin would otherwise
+// be presented to any unrelated TLS server (e.g. a CONNECT hop whose context
+// carries no host hint).
+func TestClientCertSingleRuleDoesNotLeakToOtherHosts(t *testing.T) {
+	dir := t.TempDir()
+	pki := newTestPKI(t)
+	cert, key := pki.issue(t, dir, "client-single", false)
+	p := NewProxy("127.0.0.1:0", NewStore())
+	if err := p.SetClientCerts([]ClientCertRule{{
+		Host: "internal.example.com", CertFile: cert, KeyFile: key,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.clientCertificateFor("internal.example.com:443"); !ok {
+		t.Error("matching host did not get the certificate")
+	}
+	if _, ok := p.clientCertificateFor("unrelated.example.net:443"); ok {
+		t.Error("the only pair was presented to an unrelated host")
+	}
+	if _, ok := p.clientCertificateFor(""); !ok {
+		t.Error("no-host fallback was lost for a single unambiguous pair")
+	}
+}
+
 func TestClientCertContextHostKey(t *testing.T) {
 	if got := clientCertHostFromContext(context.Background()); got != "" {
 		t.Errorf("background context leaked a host: %q", got)

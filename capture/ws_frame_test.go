@@ -220,6 +220,10 @@ func TestWSFrameRuleValidationAndConfigRoundTrip(t *testing.T) {
 	if err := p.InjectWSFrame(7, "both", "x"); err == nil {
 		t.Error("injection with an invalid direction was accepted")
 	}
+	if err := p.InjectWSFrame(7, "client", "auto"); err == nil {
+		t.Error("injection into a session that never upgraded was accepted")
+	}
+	p.queueWSInjections(7, "example.com") // handshake installed the session
 	if err := p.InjectWSFrame(7, "client", "auto"); err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +231,9 @@ func TestWSFrameRuleValidationAndConfigRoundTrip(t *testing.T) {
 		t.Errorf("queued injection = %+v", got)
 	}
 	p.forgetWSInjections(7)
+	if err := p.InjectWSFrame(7, "client", "late"); err == nil {
+		t.Error("injection into a closed session was accepted")
+	}
 
 	cfg := p.Config()
 	if len(cfg.WSInjects) != 1 {
@@ -343,6 +350,35 @@ func TestWSImperativeInjectionOnIdleSocket(t *testing.T) {
 	}
 	if injected < 2 {
 		t.Errorf("session shows %d injected frames, want 2: %+v", injected, recs)
+	}
+}
+
+// Both relays call repeatWSInjections before each forwarded frame, but each
+// one may only enqueue its own direction: otherwise a "both" rule is drained
+// twice (once by each relay) and every peer frame triggers duplicate frames.
+func TestWSRepeatRulesAreScopedToOneRelayDirection(t *testing.T) {
+	p := NewProxy("127.0.0.1:0", NewStore())
+	if err := p.SetWSFrameRules([]WSFrameRule{{
+		Name: "tick", Direction: "both", Payload: "tick",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	const id, host = 7, "example.com"
+	for round := 0; round < 4; round++ {
+		p.repeatWSInjections(id, host, "client")
+		if got := p.takeWSInjections(id, "client"); len(got) != 1 || string(got[0].payload) != "tick" {
+			t.Fatalf("round %d: client relay drained %+v, want one tick", round, got)
+		}
+		p.repeatWSInjections(id, host, "server")
+		if got := p.takeWSInjections(id, "server"); len(got) != 1 || string(got[0].payload) != "tick" {
+			t.Fatalf("round %d: server relay drained %+v, want one tick", round, got)
+		}
+	}
+	p.wsFrames.mu.Lock()
+	left := len(p.wsFrames.pending[id])
+	p.wsFrames.mu.Unlock()
+	if left != 0 {
+		t.Errorf("%d injections leaked into the other direction's queue", left)
 	}
 }
 

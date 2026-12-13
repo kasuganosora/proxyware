@@ -2,7 +2,9 @@ package capture
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"os"
@@ -31,6 +33,9 @@ const (
 	maxTUNResolvers = 4
 	udpFlowTimeout  = 2 * time.Minute
 	dnsTimeout      = 2 * time.Second
+	// Each in-flight DNS query owns a goroutine for up to a resolver timeout,
+	// so the number of concurrent queries on the virtual interface is bounded.
+	maxInFlightDNS = 64
 )
 
 func (c TUNUDPConfig) Validate() error {
@@ -112,16 +117,18 @@ type tunUDPForwarder struct {
 	cfg     TUNUDPConfig
 	gateway [4]byte
 
-	mu     sync.Mutex
-	flows  map[tunTuple]*tunUDPFlow
-	closed chan struct{}
-	once   sync.Once
+	mu       sync.Mutex
+	flows    map[tunTuple]*tunUDPFlow
+	closed   chan struct{}
+	dnsSlots chan struct{}
+	once     sync.Once
 }
 
 func newTUNUDPForwarder(p *Proxy, stack *tunStack, cfg TUNUDPConfig, gateway [4]byte) *tunUDPForwarder {
 	return &tunUDPForwarder{
 		p: p, stack: stack, cfg: cfg, gateway: gateway,
 		flows: make(map[tunTuple]*tunUDPFlow), closed: make(chan struct{}),
+		dnsSlots: make(chan struct{}, maxInFlightDNS),
 	}
 }
 
@@ -158,11 +165,24 @@ func (f *tunUDPForwarder) handle(pkt tunUDPPacket) {
 	if f.cfg.DNS && pkt.dp == 53 && pkt.dst == f.gateway {
 		q, ok := parseDNSQuestion(pkt.payload)
 		if !ok {
-			f.forward(pkt)
+			if f.cfg.Forward {
+				f.forward(pkt)
+			} else {
+				f.stack.stats.udpDropped.Add(1)
+			}
+			return
+		}
+		select {
+		case f.dnsSlots <- struct{}{}:
+		default:
+			f.stack.stats.udpDropped.Add(1)
 			return
 		}
 		f.stack.stats.dnsQueries.Add(1)
-		go f.serveDNS(pkt, q)
+		go func() {
+			defer func() { <-f.dnsSlots }()
+			f.serveDNS(pkt, q)
+		}()
 		return
 	}
 	if f.cfg.Forward {
@@ -183,18 +203,16 @@ func (f *tunUDPForwarder) serveDNS(pkt tunUDPPacket, q dnsQuestion) {
 	default:
 	}
 	for _, resolver := range f.resolvers() {
-		answer, err := f.queryResolver(resolver, q.raw)
+		answer, err := f.queryResolver(resolver, q)
 		if err != nil {
 			continue
 		}
 		f.stack.sendUDP(pkt.reply(answer))
 		return
 	}
-	// No resolver reachable: answer with an empty NOERROR rather than letting
-	// the client wait for a UDP timeout on every name.
-	if q.qtype == 1 {
-		f.stack.sendUDP(pkt.reply(dnsAReply(q, nil)))
-	}
+	// No resolver reachable: answer with an empty NOERROR for every record
+	// type rather than letting the client wait for a UDP timeout on each name.
+	f.stack.sendUDP(pkt.reply(dnsAReply(q, nil)))
 }
 
 func (f *tunUDPForwarder) resolvers() []string {
@@ -204,7 +222,10 @@ func (f *tunUDPForwarder) resolvers() []string {
 	return systemResolvers()
 }
 
-func (f *tunUDPForwarder) queryResolver(resolver string, query []byte) ([]byte, error) {
+// queryResolver sends one question through the physical egress and only
+// accepts an answer for that exact question. A stray or spoofed datagram on
+// the socket must not be relayed to the client as if it were a DNS answer.
+func (f *tunUDPForwarder) queryResolver(resolver string, q dnsQuestion) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dnsTimeout)
 	defer cancel()
 	target := net.JoinHostPort(resolver, "53")
@@ -217,7 +238,7 @@ func (f *tunUDPForwarder) queryResolver(resolver string, query []byte) ([]byte, 
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(dnsTimeout))
-	if _, err := conn.Write(query); err != nil {
+	if _, err := conn.Write(q.raw); err != nil {
 		return nil, err
 	}
 	buf := make([]byte, 4096)
@@ -228,7 +249,17 @@ func (f *tunUDPForwarder) queryResolver(resolver string, query []byte) ([]byte, 
 	if n < 12 {
 		return nil, fmt.Errorf("DNS 应答过短")
 	}
-	return append([]byte(nil), buf[:n]...), nil
+	answer := append([]byte(nil), buf[:n]...)
+	if binary.BigEndian.Uint16(answer[0:2]) != q.id || answer[2]&0x80 == 0 {
+		return nil, fmt.Errorf("DNS 应答与查询 ID / 类型不匹配")
+	}
+	if q.questionLen > 0 {
+		if len(answer) < 12+q.questionLen ||
+			!bytes.Equal(answer[12:12+q.questionLen], q.raw[12:12+q.questionLen]) {
+			return nil, fmt.Errorf("DNS 应答的问题段不匹配")
+		}
+	}
+	return answer, nil
 }
 
 func (f *tunUDPForwarder) forward(pkt tunUDPPacket) {

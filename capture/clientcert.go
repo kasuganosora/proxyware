@@ -100,9 +100,10 @@ func (p *Proxy) clientCertificateFor(host string) (*tls.Certificate, bool) {
 			return &cert, true
 		}
 	}
-	// A single configured pair is unambiguous: use it even when the TLS
-	// handshake carried no host hint. More than one rule must not guess.
-	if len(p.clientCerts.loaded) == 1 {
+	// A single configured pair is unambiguous when the TLS handshake carried
+	// no host hint. Only that case may skip the host check: a known but
+	// unrelated host must never receive a certificate meant for another origin.
+	if host == "" && len(p.clientCerts.loaded) == 1 {
 		cert := p.clientCerts.loaded[0].cert
 		p.clientCerts.matched.Add(1)
 		return &cert, true

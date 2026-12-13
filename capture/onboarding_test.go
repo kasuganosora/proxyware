@@ -7,6 +7,14 @@ import (
 	"testing"
 )
 
+// Local endpoints are served on the proxy's own address; httptest defaults
+// to a named host, which is what a real origin-form forward request looks like.
+func localOnboardingRequest(path string) *http.Request {
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	r.Host = "127.0.0.1:8888"
+	return r
+}
+
 func TestOnboardingEndpointsServeCAAndGuide(t *testing.T) {
 	p := NewProxy("127.0.0.1:0", NewStore())
 	if err := p.EnableMITM(t.TempDir()); err != nil {
@@ -18,7 +26,7 @@ func TestOnboardingEndpointsServeCAAndGuide(t *testing.T) {
 	defer p.Stop()
 	p.EnablePAC(SystemProxyConfig{Host: "127.0.0.1", Port: 8888})
 
-	capReq := httptest.NewRequest(http.MethodGet, OnboardingCAPath, nil)
+	capReq := localOnboardingRequest(OnboardingCAPath)
 	capRec := httptest.NewRecorder()
 	p.handle(capRec, capReq)
 	if capRec.Code != http.StatusOK {
@@ -32,7 +40,7 @@ func TestOnboardingEndpointsServeCAAndGuide(t *testing.T) {
 	}
 
 	guideRec := httptest.NewRecorder()
-	p.handle(guideRec, httptest.NewRequest(http.MethodGet, OnboardingPath, nil))
+	p.handle(guideRec, localOnboardingRequest(OnboardingPath))
 	if guideRec.Code != http.StatusOK || !strings.Contains(guideRec.Body.String(), "Proxyware") {
 		t.Fatalf("onboarding page = %d: %s", guideRec.Code, guideRec.Body.String())
 	}
@@ -70,7 +78,7 @@ func TestOnboardingDoesNotShadowForwardProxyRequests(t *testing.T) {
 func TestOnboardingWithoutMITMHasNoCA(t *testing.T) {
 	p := NewProxy("127.0.0.1:0", NewStore())
 	rec := httptest.NewRecorder()
-	p.handle(rec, httptest.NewRequest(http.MethodGet, OnboardingCAPath, nil))
+	p.handle(rec, localOnboardingRequest(OnboardingCAPath))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("no-MITM CA download = %d, want 404", rec.Code)
 	}
@@ -108,5 +116,53 @@ func TestOnboardingRemoteEndpointsAndEscaping(t *testing.T) {
 	}
 	if got := LANIPv4Addresses(); got == nil {
 		t.Log("no LAN address on this host; the empty-list branch is covered by the guide")
+	}
+}
+
+// Origin-form requests carrying a named Host are real origin traffic for some
+// proxy clients. Neither the CA endpoint nor the PAC endpoint may shadow them.
+func TestLocalControlEndpointsRequireALocalHost(t *testing.T) {
+	for _, h := range []string{"127.0.0.1:8888", "localhost", "[::1]:8888"} {
+		if !isLocalControlHost(h) {
+			t.Errorf("local control host %q was rejected", h)
+		}
+	}
+	for _, h := range []string{"example.com", "internal.example.com:8888", "203.0.113.7:8888"} {
+		if isLocalControlHost(h) {
+			t.Errorf("origin host %q was treated as the proxy's own listener", h)
+		}
+	}
+	if lan := LANIPv4Addresses(); len(lan) > 0 && !isLocalControlHost(lan[0]+":8888") {
+		t.Errorf("discovered LAN address %q was rejected", lan[0])
+	}
+	p := NewProxy("127.0.0.1:0", NewStore())
+	if err := p.EnableMITM(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, OnboardingCAPath, nil)
+	req.Host = "example.com"
+	if local := !req.URL.IsAbs() && isLocalControlHost(req.Host); local {
+		t.Error("named-host origin-form request would reach the local CA endpoint")
+	}
+}
+
+// The local-Host guard must not break the actual onboarding page on the
+// proxy's listener: a real request (not a direct handler call) still works.
+func TestOnboardingPageServedOverRealListener(t *testing.T) {
+	p := NewProxy("127.0.0.1:0", NewStore())
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	resp, err := client.Get("http://" + p.ListenAddr() + OnboardingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body := make([]byte, 4096)
+	n, _ := resp.Body.Read(body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body[:n]), "Proxyware 设备接入") {
+		t.Fatalf("onboarding over the listener = %d %q", resp.StatusCode, string(body[:n]))
 	}
 }

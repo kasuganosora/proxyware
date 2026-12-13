@@ -9,8 +9,8 @@ import (
 
 // The WS view has two ways to inject a frame: an imperative send box for a
 // selected live session, and declarative rules that also round-trip through
-// ProxyConfig. Both go through the same kernel queue drained by the relay, so
-// neither writes to the socket from the GUI thread.
+// ProxyConfig. Both go through the kernel injection API: the kernel owns the
+// relay output and its frame lock, so the GUI thread never touches the socket.
 
 func wsDirectionLabel(dir string) string {
 	if dir == "server" {
@@ -110,7 +110,7 @@ func (c *Controller) sendWSFrameFromGUI() {
 		c.postMessage("注入失败：" + err.Error())
 		return
 	}
-	c.postMessage(fmt.Sprintf("已排队注入 #%d", id))
+	c.postMessage(fmt.Sprintf("已发送 WS 帧到 #%d", id))
 	c.refreshWSInjectView()
 }
 

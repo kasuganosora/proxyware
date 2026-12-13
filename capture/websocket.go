@@ -241,7 +241,7 @@ func (p *Proxy) relayWSFrames(src io.Reader, out *wsFrameOutput, direction strin
 	br := bufio.NewReader(src)
 	masked := direction == "client" // client->server frames must carry a mask
 	for {
-		p.repeatWSInjections(id, host)
+		p.repeatWSInjections(id, host, direction)
 		for _, in := range p.takeWSInjections(id, direction) {
 			frame, err := encodeWSFrame(in.opcode, in.payload, masked)
 			if err != nil {

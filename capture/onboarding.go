@@ -96,6 +96,31 @@ func (i OnboardingInfo) RemoteEndpoints() []string {
 	return out
 }
 
+// isLocalControlHost reports whether an origin-form request is addressed to
+// this proxy's own listener. A named host is always a real origin: some
+// forward-proxy clients send origin-form requests with a Host header, and
+// those must reach the exchange pipeline rather than the local setup page or
+// PAC. LAN addresses come from read-only interface discovery, not config.
+func isLocalControlHost(authority string) bool {
+	host := strings.ToLower(hostOnly(authority))
+	if host == "" || host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() {
+		return true
+	}
+	for _, a := range LANIPv4Addresses() {
+		if a == ip.String() {
+			return true
+		}
+	}
+	return false
+}
+
 // IsOnboardingPath reports whether a local, origin-form GET belongs to the
 // onboarding endpoints rather than to an origin server.
 func IsOnboardingPath(r *http.Request) bool {

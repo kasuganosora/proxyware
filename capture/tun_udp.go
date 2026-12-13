@@ -115,6 +115,10 @@ type dnsQuestion struct {
 	name  string
 	qtype uint16
 	raw   []byte
+	// questionLen is the exact byte length of the question section after the
+	// 12-byte header (QNAME labels, terminator, QTYPE, QCLASS). Labels may
+	// contain zero bytes, so finding the terminator byte-by-byte is unsafe.
+	questionLen int
 }
 
 func parseDNSQuestion(b []byte) (dnsQuestion, bool) {
@@ -144,6 +148,7 @@ func parseDNSQuestion(b []byte) (dnsQuestion, bool) {
 	}
 	q.name = strings.Join(labels, ".")
 	q.qtype = binary.BigEndian.Uint16(b[i : i+2])
+	q.questionLen = i + 4 - 12 // i is an absolute index into the whole message
 	return q, true
 }
 
@@ -155,19 +160,10 @@ func dnsAReply(q dnsQuestion, ips [][4]byte) []byte {
 	count := len(ips)
 	// Copy the question section verbatim so the client can match the ID and
 	// QNAME, then append answers with a pointer to the name at offset 12.
-	question := append([]byte(nil), q.raw[12:]...)
-	for i := range question {
-		if question[i] == 0 {
-			if i+5 > len(question) {
-				return nil
-			}
-			question = question[:i+5] // QNAME terminator + QTYPE + QCLASS
-			break
-		}
-	}
-	if len(question) < 5 {
+	if q.questionLen < 5 || len(q.raw) < 12+q.questionLen {
 		return nil
 	}
+	question := append([]byte(nil), q.raw[12:12+q.questionLen]...)
 	out := make([]byte, 12, 12+len(question)+count*16)
 	binary.BigEndian.PutUint16(out[0:2], q.id)
 	out[2], out[3] = 0x81, 0x80 // response, recursion desired/available
