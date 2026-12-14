@@ -436,6 +436,33 @@ func argObject[T any](args map[string]json.RawMessage, key string) (T, error) {
 	return out, nil
 }
 
+// postmanOptionsFromArgs is the shared argument shape of build_postman and
+// export_postman, so the two transports cannot disagree about document
+// options (and the MCP tool schema stays honest about accepted fields).
+func postmanOptionsFromArgs(args map[string]json.RawMessage) (capture.PostmanOptions, error) {
+	var opts capture.PostmanOptions
+	var err error
+	if opts.Name, err = argString(args, "name"); err != nil {
+		return opts, err
+	}
+	if opts.Host, err = argString(args, "host"); err != nil {
+		return opts, err
+	}
+	if opts.IDs, err = argIDs(args, "ids"); err != nil {
+		return opts, err
+	}
+	if opts.IncludeStatic, err = argBool(args, "include_static", false); err != nil {
+		return opts, err
+	}
+	if opts.RawPaths, err = argBool(args, "raw_paths", false); err != nil {
+		return opts, err
+	}
+	if opts.MaxExamples, err = argInt(args, "max_examples"); err != nil {
+		return opts, err
+	}
+	return opts, nil
+}
+
 func mustRecord(s *controlServer, args map[string]json.RawMessage) (capture.Record, error) {
 	id, err := argInt(args, "id")
 	if err != nil {

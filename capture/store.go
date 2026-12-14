@@ -261,6 +261,7 @@ func cloneRecordValue(r *Record) Record {
 	c.ReqRaw = append([]byte(nil), r.ReqRaw...)
 	c.RespRaw = append([]byte(nil), r.RespRaw...)
 	c.RuleHits = append([]string(nil), r.RuleHits...)
+	c.ScriptHits = append([]string(nil), r.ScriptHits...)
 	c.Tags = append([]string(nil), r.Tags...)
 	c.Frames = append([]Frame(nil), r.Frames...)
 	return c

@@ -201,6 +201,8 @@ var boundaryContract = []string{
 	"TUNRule", "TUNRuleActions", "TUNExclusionsFor", "TUNUDPConfig",
 	"OnboardingInfo", "OnboardingGuide", "ClientCertRule", "SetClientCerts", "ClientCerts",
 	"WSFrameRule", "SetWSFrameRules", "WSFrameRules", "InjectWSFrame",
+	"ScriptRule", "ScriptGuide", "MockRule", "MockFromRecord",
+	"PostmanOptions", "BuildPostmanCollection", "ExportPostman",
 }
 
 func TestKernelBoundaryContractIsWiredAndTested(t *testing.T) {

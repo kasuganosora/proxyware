@@ -35,8 +35,16 @@ type exchange struct {
 	prefix      []byte
 	trunc       bool
 	ruleHits    []string
-	tools       []string
-	breakpoint  string
+	scriptHits  []string
+	// scriptResponse holds the onResponse hooks paired with hooks that
+	// already fired on the request half of this exchange.
+	scriptResponse []ScriptRule
+	mockHit        string
+	tools          []string
+	breakpoint     string
+	// reqTrunc is set when the live request body exceeded the capture
+	// preview; scripts must not rewrite a body they cannot see in full.
+	reqTrunc bool
 	// dropped is set when a breakpoint discarded the exchange. resp is nil in
 	// that case and the caller must not try to write a body.
 	dropped bool
@@ -111,7 +119,7 @@ func (p *Proxy) runExchange(req *http.Request, meta exchangeMeta) (ex *exchange,
 		Breakpoint: "",
 	}
 	id := p.Store.Add(rec)
-	ex = &exchange{id: id, start: start, store: p.Store}
+	ex = &exchange{id: id, start: start, store: p.Store, reqTrunc: reqTrunc}
 	// A defer covers every exit (real upstream hop, rule-synthesised reply,
 	// dropped breakpoint and upstream failure), so the network condition is
 	// applied exactly once and on the same path as the write-back.
@@ -171,6 +179,8 @@ func (p *Proxy) runExchange(req *http.Request, meta exchangeMeta) (ex *exchange,
 			x.RespBody = msg
 			x.RespSize = len(msg)
 			x.RuleHits = append([]string(nil), ex.ruleHits...)
+			x.ScriptHits = append([]string(nil), ex.scriptHits...)
+			x.MockHit = ex.mockHit
 			x.Tools = append([]string(nil), ex.tools...)
 			x.Breakpoint = ex.breakpoint
 		})
@@ -251,6 +261,8 @@ func (e *exchange) finish(forwarded int) {
 		x.RespTrunc = e.trunc
 		x.RespSize = forwarded
 		x.RuleHits = append([]string(nil), e.ruleHits...)
+		x.ScriptHits = append([]string(nil), e.scriptHits...)
+		x.MockHit = e.mockHit
 		x.Tools = append([]string(nil), e.tools...)
 		x.Breakpoint = e.breakpoint
 		x.BodyPath = e.bodyPath

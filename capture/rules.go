@@ -3,7 +3,6 @@ package capture
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -570,35 +569,20 @@ func syntheticResponse(r Rule) *http.Response {
 			status = http.StatusOK
 		}
 	}
-	body := []byte(r.Body)
+	body := r.Body
 	if r.Kind == RuleMapLocal && r.FilePath != "" {
 		if data, err := os.ReadFile(r.FilePath); err == nil {
-			body = data
+			body = string(data)
 		} else {
-			body = []byte(fmt.Sprintf("Map Local 读取失败: %v", err))
+			body = fmt.Sprintf("Map Local 读取失败: %v", err)
 			status = http.StatusBadGateway
 		}
 	}
-	contentType := r.ContentType
-	if contentType == "" {
-		contentType = http.DetectContentType(body)
-		if len(body) == 0 {
-			contentType = "text/plain; charset=utf-8"
-		}
-	}
-	h := make(http.Header)
-	h.Set("Content-Type", contentType)
-	h.Set("X-Proxyware-Rule", r.Name)
-	return &http.Response{
-		StatusCode:    status,
-		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
-		Proto:         "HTTP/1.1",
-		ProtoMajor:    1,
-		ProtoMinor:    1,
-		Header:        h,
-		Body:          io.NopCloser(strings.NewReader(string(body))),
-		ContentLength: int64(len(body)),
-	}
+	resp := mockResponse(MockResponse{
+		Status: status, ContentType: r.ContentType, Body: body,
+		Headers: map[string]string{"X-Proxyware-Rule": r.Name},
+	})
+	return resp
 }
 
 func cloneStringMap(m map[string]string) map[string]string {

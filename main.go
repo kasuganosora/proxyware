@@ -120,6 +120,14 @@ func main() {
 	tunGuide := flag.Bool("tun-guide", false, "打印 TUN 全局捕获的路由配置命令（不修改系统设置）")
 	rulesFile := flag.String("rules", "", "规则 JSON 文件路径（启用持久化）")
 	breakpointsFile := flag.String("breakpoints", "", "断点规则 JSON 文件路径")
+	scriptsFile := flag.String("scripts", "", "JS 脚本规则 JSON 文件路径（启用持久化）")
+	mocksFile := flag.String("mocks", "", "Mock 规则 JSON 文件路径（启用持久化）")
+	scriptGuide := flag.Bool("script-guide", false, "打印 JS 规则引擎与 Mock 的 API 说明")
+	exportPostman := flag.String("postman", "", "配合 -check：从抓包会话生成 Postman v2.1 接口文档")
+	postmanHost := flag.String("postman-host", "", "配合 -postman：只整理包含该字符串的主机")
+	postmanRaw := flag.Bool("postman-raw-paths", false, "配合 -postman：不做路径参数化")
+	postmanStatic := flag.Bool("postman-static", false, "配合 -postman：保留静态资源请求")
+	postmanExamples := flag.Int("postman-examples", 2, "配合 -postman：每个接口的响应示例数（上限 5）")
 	breakTimeout := flag.Duration("breakpoint-timeout", 30*time.Second,
 		"暂停请求等待放行的最长时间，超时自动放行")
 	spoolDir := flag.String("spool-dir", "", "把超过预览上限的完整响应体落盘到该目录")
@@ -151,6 +159,19 @@ func main() {
 	if throttlePresetExplicit {
 		throttlePresetValue = *throttlePreset
 	}
+	// -postman* only act inside -check. Without this guard a forgotten
+	// -check would start the GUI and silently never write the document.
+	postmanRequested := false
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "postman", "postman-host", "postman-raw-paths", "postman-static", "postman-examples":
+			postmanRequested = true
+		}
+	})
+	if postmanRequested && !*check {
+		fmt.Fprintln(os.Stderr, "-postman 系列参数需要配合 -check 使用")
+		os.Exit(2)
+	}
 
 	if *restoreSystem {
 		if err := capture.RestoreSystemProxy(); err != nil {
@@ -164,6 +185,10 @@ func main() {
 	// Both guides are read-only queries. They must return before any listener
 	// or GUI is created: otherwise they reserve the proxy port, fail when that
 	// port is in use, and then block forever on the Metal run loop.
+	if *scriptGuide {
+		fmt.Fprint(statusOut, capture.ScriptGuide())
+		return
+	}
 	if *tunGuide {
 		cfg, err := tunConfigFromFlags(capture.DefaultTUNConfig(), false, tunFlagSet{
 			Name: *tunName, Address: *tunAddress, MTU: *tunMTU,
@@ -232,6 +257,8 @@ func main() {
 		WSInjects:        *wsInject,
 		RulesFile:        *rulesFile,
 		BreakpointsFile:  *breakpointsFile,
+		ScriptsFile:      *scriptsFile,
+		MocksFile:        *mocksFile,
 		BreakTimeout:     *breakTimeout,
 		SpoolDir:         *spoolDir,
 		MITM:             *mitm,
@@ -362,7 +389,10 @@ func main() {
 			ComposeBody: *composeBody, ComposeHeaders: *composeHeaders,
 			Pin: *pinID, Unpin: *unpinID, FilterPreset: *filterPreset,
 			ReportCSV: *reportCSV, ReportMD: *reportMD,
-			Filter: *checkFilter, Diff: *checkDiff,
+			Postman: *exportPostman, PostmanHost: *postmanHost,
+			PostmanRawPaths: *postmanRaw, PostmanStatic: *postmanStatic,
+			PostmanExamples: *postmanExamples,
+			Filter:          *checkFilter, Diff: *checkDiff,
 			DeleteMatching: *checkDelete, FlushAutoSave: *checkFlush,
 			Timing:  *checkTiming,
 			Snippet: *snippetLang, SnippetID: *snippetID, ShowProxyStatus: *proxyStatus,
@@ -502,12 +532,16 @@ type proxyOptions struct {
 	WSInjects       string
 	RulesFile       string
 	BreakpointsFile string
-	BreakTimeout    time.Duration
-	SpoolDir        string
-	MITM            bool
-	CADir           string
-	MITMHosts       string
-	MITMBypass      string
+	// ScriptsFile / MocksFile enable persistence for the JS rule engine and
+	// the declarative mock set, the same way -rules does for RuleSet.
+	ScriptsFile  string
+	MocksFile    string
+	BreakTimeout time.Duration
+	SpoolDir     string
+	MITM         bool
+	CADir        string
+	MITMHosts    string
+	MITMBypass   string
 	// One-click network tools, applied to both halves of every exchange.
 	NoCaching    bool
 	BlockCookies bool
@@ -659,6 +693,16 @@ func configureProxy(p *capture.Proxy, o proxyOptions) error {
 	if o.BreakpointsFile != "" {
 		if err := p.Breakpoints.SetPath(o.BreakpointsFile); err != nil {
 			return fmt.Errorf("加载断点失败: %w", err)
+		}
+	}
+	if o.ScriptsFile != "" {
+		if err := p.Scripts.SetPath(o.ScriptsFile); err != nil {
+			return fmt.Errorf("加载 JS 脚本失败: %w", err)
+		}
+	}
+	if o.MocksFile != "" {
+		if err := p.Mocks.SetPath(o.MocksFile); err != nil {
+			return fmt.Errorf("加载 Mock 规则失败: %w", err)
 		}
 	}
 	// Zero means "caller did not specify", so the kernel default (30s) stays.
@@ -835,6 +879,12 @@ type replayOptions struct {
 	Snippet         string
 	SnippetID       int
 	ShowProxyStatus bool
+	// Postman document generation from the captured sessions.
+	Postman         string
+	PostmanHost     string
+	PostmanRawPaths bool
+	PostmanStatic   bool
+	PostmanExamples int
 }
 
 // printProxyStatus is the headless counterpart of the GUI's working-status
@@ -960,6 +1010,14 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 	if tools := proxy.Tools(); len(tools) > 0 {
 		fmt.Fprintf(statusOut, "网络工具：%s\n", strings.Join(tools, " · "))
 	}
+	if scripts := proxy.Scripts.List(); len(scripts) > 0 {
+		st := proxy.Scripts.Stats()
+		fmt.Fprintf(statusOut, "JS 脚本：%d 条 · 运行 %d 次 · 错误 %d · mock %d\n",
+			len(scripts), st.Runs, st.Errors, st.Mocks)
+	}
+	if mocks := proxy.Mocks.List(); len(mocks) > 0 {
+		fmt.Fprintf(statusOut, "Mock 规则：%d 条 · 命中 %d 次\n", len(mocks), proxy.Mocks.Hits())
+	}
 	for _, r := range records {
 		fmt.Fprintf(statusOut, "  #%-2d %-7s %-42s %-10s %-9s %s\n",
 			r.ID, r.Method, truncate(r.Target(), 42), r.StatusLabel(),
@@ -1023,6 +1081,18 @@ func runCheck(store *capture.Store, proxy *capture.Proxy, opts replayOptions) in
 			return 1
 		}
 		fmt.Fprintf(statusOut, "已导出报告：%s\n", opts.ReportMD)
+	}
+	if opts.Postman != "" {
+		st, err := store.ExportPostman(opts.Postman, capture.PostmanOptions{
+			Host: opts.PostmanHost, RawPaths: opts.PostmanRawPaths,
+			IncludeStatic: opts.PostmanStatic, MaxExamples: opts.PostmanExamples,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "导出 Postman 集合失败：%v\n", err)
+			return 1
+		}
+		fmt.Fprintf(statusOut, "已导出 Postman 集合：%s（%d 个接口 / %d 个分组 / %d 个响应示例 / 跳过 %d 条）\n",
+			opts.Postman, st.Items, st.Folders, st.Examples, st.Skipped)
 	}
 	if opts.DeleteMatching != "" {
 		n := store.DeleteMatching(capture.ParseFilter(opts.DeleteMatching))

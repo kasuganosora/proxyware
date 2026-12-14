@@ -35,6 +35,10 @@ type Proxy struct {
 	// the same objects the proxy goroutines read.
 	Rules       *RuleSet
 	Breakpoints *BreakpointManager
+	// Scripts and Mocks share the exchange pipeline with Rules: they are
+	// always non-nil so a proxy configured with none simply has empty lists.
+	Scripts *ScriptManager
+	Mocks   *MockSet
 
 	mu      sync.Mutex
 	ln      net.Listener
@@ -85,6 +89,8 @@ func NewProxy(addr string, store *Store) *Proxy {
 		Store:       store,
 		Rules:       NewRuleSet(),
 		Breakpoints: NewBreakpointManager(),
+		Scripts:     NewScriptManager(),
+		Mocks:       NewMockSet(),
 		tun:         tunState{runtime: TUNRuntime{State: "关闭"}},
 		transport: &http.Transport{
 			// The callback reads the live upstream state under a lock. A nil
@@ -297,6 +303,22 @@ func (p *Proxy) handleHTTP(w http.ResponseWriter, r *http.Request) {
 func (p *Proxy) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	decision := p.Rules.ApplyTunnel(r)
+	// Mocks and scripts can also short-circuit a CONNECT handshake. Otherwise
+	// a tunnel would bypass both engines entirely until MITM is enabled.
+	var scriptHits []string
+	mockHit := ""
+	if decision.Resp == nil {
+		if resp, name := p.Mocks.ApplyTunnel(r); resp != nil {
+			decision.Resp, mockHit = resp, name
+			decision.Hits = append(decision.Hits, name)
+		}
+	}
+	if decision.Resp == nil {
+		if resp, hits := p.Scripts.ApplyTunnel(r); resp != nil {
+			decision.Resp, scriptHits = resp, hits
+			decision.Hits = append(decision.Hits, hits...)
+		}
+	}
 	rec := &Record{
 		StartedAt:  start,
 		Method:     "CONNECT",
@@ -309,6 +331,8 @@ func (p *Proxy) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		Tunnel:     true,
 		Source:     "proxy",
 		RuleHits:   append([]string(nil), decision.Hits...),
+		ScriptHits: append([]string(nil), scriptHits...),
+		MockHit:    mockHit,
 	}
 	id := p.Store.Add(rec)
 

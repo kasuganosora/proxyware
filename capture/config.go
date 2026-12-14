@@ -62,6 +62,11 @@ type ProxyConfig struct {
 	ClientCerts []ClientCertRule `json:"client_certs,omitempty"`
 	// WSInjects are declarative WebSocket frame injection rules.
 	WSInjects []WSFrameRule `json:"ws_injects,omitempty"`
+	// Scripts / Mocks are the JS rule engine and the declarative mock set.
+	// Nil means "unset", so an older preset never clears scripts installed
+	// by -scripts or mocks installed by -mocks.
+	Scripts []ScriptRule `json:"scripts,omitempty"`
+	Mocks   []MockRule   `json:"mocks,omitempty"`
 	// Upstream is the external proxy chain. A nil pointer means "unset", so
 	// loading a v1 preset never clears a chain configured by -upstream.
 	Upstream *UpstreamConfig `json:"upstream,omitempty"`
@@ -135,6 +140,8 @@ func (p *Proxy) Config() ProxyConfig {
 		Filters:      p.FilterPresets(),
 		ClientCerts:  p.ClientCerts(),
 		WSInjects:    p.WSFrameRules(),
+		Scripts:      p.Scripts.List(),
+		Mocks:        p.Mocks.List(),
 	}
 	up := p.Upstream()
 	cfg.Upstream = &up
@@ -171,6 +178,22 @@ func (p *Proxy) ApplyConfig(cfg ProxyConfig) error {
 	}
 	if err := validateWSFrameRules(cfg.WSInjects); err != nil {
 		return fmt.Errorf("配置集 WS 注入规则无效: %w", err)
+	}
+	if len(cfg.Scripts) > maxScripts {
+		return fmt.Errorf("配置集脚本过多（%d > %d）", len(cfg.Scripts), maxScripts)
+	}
+	if len(cfg.Mocks) > maxMocks {
+		return fmt.Errorf("配置集 mock 过多（%d > %d）", len(cfg.Mocks), maxMocks)
+	}
+	for i := range cfg.Scripts {
+		if err := cfg.Scripts[i].Validate(); err != nil {
+			return fmt.Errorf("配置集第 %d 条脚本无效: %w", i+1, err)
+		}
+	}
+	for i := range cfg.Mocks {
+		if err := cfg.Mocks[i].Validate(); err != nil {
+			return fmt.Errorf("配置集第 %d 条 mock 无效: %w", i+1, err)
+		}
 	}
 	if cfg.Upstream != nil {
 		if err := cfg.Upstream.Validate(); err != nil {
@@ -212,6 +235,16 @@ func (p *Proxy) applyConfigValidated(cfg, prev ProxyConfig) error {
 			return fmt.Errorf("配置集 WS 注入规则写入失败: %w", p.restoreConfig(prev, err))
 		}
 	}
+	if cfg.Scripts != nil {
+		if err := p.Scripts.Replace(cfg.Scripts); err != nil {
+			return fmt.Errorf("配置集脚本写入失败: %w", p.restoreConfig(prev, err))
+		}
+	}
+	if cfg.Mocks != nil {
+		if err := p.Mocks.Replace(cfg.Mocks); err != nil {
+			return fmt.Errorf("配置集 mock 写入失败: %w", p.restoreConfig(prev, err))
+		}
+	}
 	if cfg.Upstream != nil {
 		if err := p.SetUpstream(*cfg.Upstream); err != nil {
 			return fmt.Errorf("配置集上游代理写入失败: %w", p.restoreConfig(prev, err))
@@ -237,6 +270,8 @@ func (p *Proxy) restoreConfig(prev ProxyConfig, cause error) error {
 	_ = p.SetFilterPresets(prev.Filters)
 	_ = p.SetClientCerts(prev.ClientCerts)
 	_ = p.SetWSFrameRules(prev.WSInjects)
+	_ = p.Scripts.Replace(prev.Scripts)
+	_ = p.Mocks.Replace(prev.Mocks)
 	if prev.Upstream != nil {
 		_ = p.SetUpstream(*prev.Upstream)
 	}

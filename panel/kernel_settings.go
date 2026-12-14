@@ -53,6 +53,15 @@ type tunDoc struct {
 	UDP       *capture.TUNUDPConfig `json:"udp"`
 }
 
+// scriptingDoc is the one editor surface for both halves of the JS rule
+// engine + mock system. Saving it validates the whole document first, then
+// installs both lists, so a typo in one mock cannot leave live scripts
+// half-updated.
+type scriptingDoc struct {
+	Scripts []capture.ScriptRule `json:"scripts"`
+	Mocks   []capture.MockRule   `json:"mocks"`
+}
+
 // editorRules keeps an empty rule list as [] instead of null, so the JSON
 // form shows an array the operator can append to.
 func editorRules(in []capture.TUNRule) []capture.TUNRule {
@@ -80,7 +89,8 @@ const (
 	tunHint       = `{"enabled":true,"exclude":["192.0.2.1"],"inbound":[{"action":"direct","ports":["443"]}]}`
 	// The info caption has a ~242pt budget at 2x DPI; a field list here was
 	// clipped in the real frame, so keep it to the action's meaning.
-	configHint = `配置集 JSON · 保存后整体生效`
+	configHint    = `配置集 JSON · 保存后整体生效`
+	scriptingHint = `{"scripts":[{"name":"demo","enabled":true,"source":"function onRequest(ctx){ctx.log(ctx.path);}"}],"mocks":[]}`
 )
 
 func (c *Controller) openKernelEditor(mode string) {
@@ -116,6 +126,9 @@ func (c *Controller) openKernelEditor(mode string) {
 			Exclude: editorStrings(t.Exclude), Interface: t.Interface,
 			Inbound: editorRules(t.Inbound), Outbound: editorRules(t.Outbound), UDP: t.UDP}
 		e.kernelEditorInfo.SetText("TUN 全局捕获 · 仅保存配置")
+	case "scripting":
+		doc = scriptingDoc{Scripts: editorScripts(c.proxy.Scripts.List()), Mocks: editorMocks(c.proxy.Mocks.List())}
+		e.kernelEditorInfo.SetText("JS 脚本 / Mock 规则 · 保存后整体生效")
 	case "annotate":
 		r, ok := c.store.Get(c.selectedID())
 		if !ok {
@@ -217,6 +230,20 @@ func (c *Controller) saveKernelEditor() {
 		}
 		c.postMessage(fmt.Sprintf("TUN 配置已保存：%s · 排除 %d · 规则 %d/%d · 出口 %s",
 			cfg.Name, len(cfg.Exclude), len(cfg.Inbound), len(cfg.Outbound), egress))
+	case "scripting":
+		var doc scriptingDoc
+		if err := json.Unmarshal([]byte(text), &doc); err != nil {
+			c.postMessage("脚本 / Mock JSON 有误：" + err.Error())
+			return
+		}
+		scripts, mocks, err := applyScriptingDoc(c.proxy, doc)
+		if err != nil {
+			c.postMessage("脚本 / Mock 未生效：" + err.Error())
+			return
+		}
+		st := c.proxy.Scripts.Stats()
+		c.postMessage(fmt.Sprintf("JS 脚本 %d 条（运行 %d 次 / 错误 %d） · Mock %d 条（命中 %d 次）",
+			len(scripts), st.Runs, st.Errors, len(mocks), c.proxy.Mocks.Hits()))
 	case "annotate":
 		var doc annotationDoc
 		if err := json.Unmarshal([]byte(text), &doc); err != nil {
@@ -522,9 +549,50 @@ func (c *Controller) kernelEditorHint() string {
 		return upstreamHint
 	case "tun":
 		return tunHint
+	case "scripting":
+		return scriptingHint
 	default:
 		return ""
 	}
+}
+
+func editorScripts(in []capture.ScriptRule) []capture.ScriptRule {
+	if in == nil {
+		return []capture.ScriptRule{}
+	}
+	return in
+}
+
+func editorMocks(in []capture.MockRule) []capture.MockRule {
+	if in == nil {
+		return []capture.MockRule{}
+	}
+	return in
+}
+
+// applyScriptingDoc validates both halves before touching live state, then
+// installs scripts followed by mocks. A failed second write rolls the first
+// back to the exact list it replaced (the kernel's Replace is atomic).
+func applyScriptingDoc(p *capture.Proxy, doc scriptingDoc) ([]capture.ScriptRule, []capture.MockRule, error) {
+	for i := range doc.Scripts {
+		if err := doc.Scripts[i].Validate(); err != nil {
+			return nil, nil, fmt.Errorf("第 %d 条脚本无效：%w", i+1, err)
+		}
+	}
+	for i := range doc.Mocks {
+		if err := doc.Mocks[i].Validate(); err != nil {
+			return nil, nil, fmt.Errorf("第 %d 条 mock 无效：%w", i+1, err)
+		}
+	}
+	prev := p.Scripts.List()
+	if err := p.Scripts.Replace(doc.Scripts); err != nil {
+		return nil, nil, err
+	}
+	if err := p.Mocks.Replace(doc.Mocks); err != nil {
+		_ = p.Scripts.Replace(prev)
+		return nil, nil, err
+	}
+	return p.Scripts.List(), p.Mocks.List(), nil
 }
 
 func enabledToolNames(doc toolsDoc) []string {

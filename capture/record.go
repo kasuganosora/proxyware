@@ -70,6 +70,11 @@ type Record struct {
 	// RuleHits lists the names of rules that fired on this exchange, in the
 	// order they were applied.
 	RuleHits []string
+	// ScriptHits lists JS script hooks that ran, and MockHit names the
+	// declarative mock that synthesised the response. Keeping them separate
+	// from RuleHits makes it obvious which layer changed a session.
+	ScriptHits []string
+	MockHit    string
 	// Breakpoint names the breakpoint that paused this exchange, if any.
 	Breakpoint string
 	// Tools lists the one-click network tools (无缓存 / 屏蔽 Cookie) that

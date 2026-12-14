@@ -673,5 +673,245 @@ func controlCapabilities() []controlCapability {
 				return redactedUpstream(s.proxy.Upstream()), nil
 			},
 		},
+		{
+			Name: "get_script_guide", Description: "读取 JS 规则引擎的 ctx API、钩子与沙箱约束说明",
+			Schema: schema(nil),
+			Call: func(s *controlServer, _ map[string]json.RawMessage) (any, error) {
+				return map[string]any{"guide": capture.ScriptGuide()}, nil
+			},
+		},
+		{
+			Name: "list_scripts", Description: "读取按序执行的 JS 脚本规则",
+			Schema: schema(nil),
+			Call: func(s *controlServer, _ map[string]json.RawMessage) (any, error) {
+				return map[string]any{"count": len(s.proxy.Scripts.List()), "scripts": s.proxy.Scripts.List()}, nil
+			},
+		},
+		{
+			Name: "get_script_status", Description: "读取脚本运行次数、错误数、mock 次数与最后错误",
+			Schema: schema(nil),
+			Call: func(s *controlServer, _ map[string]json.RawMessage) (any, error) {
+				return s.proxy.Scripts.Stats(), nil
+			},
+		},
+		{
+			Name: "get_script_logs", Description: "读取脚本 console 日志与运行时错误（有界环形缓冲）",
+			Schema: schema(map[string]controlProperty{"limit": prop("integer", "最多返回最近多少条，0 = 全部")}),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				limit, err := argInt(a, "limit")
+				if err != nil {
+					return nil, err
+				}
+				logs := s.proxy.Scripts.Logs()
+				if limit > 0 && len(logs) > limit {
+					logs = logs[len(logs)-limit:]
+				}
+				return map[string]any{"count": len(logs), "logs": logs}, nil
+			},
+		},
+		{
+			Name: "set_script", Description: "新增或更新一条 JS 脚本规则（安装时做语法校验）", Mutates: true,
+			Schema: schema(map[string]controlProperty{"script": prop("object", "capture.ScriptRule JSON")}, "script"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				rule, err := argObject[capture.ScriptRule](a, "script")
+				if err != nil {
+					return nil, err
+				}
+				out, err := s.proxy.Scripts.Upsert(rule)
+				if err != nil {
+					return nil, err
+				}
+				return out, nil
+			},
+		},
+		{
+			Name: "set_scripts", Description: "整体替换 JS 脚本列表（整体校验，失败不改动）", Mutates: true,
+			Schema: schema(map[string]controlProperty{"scripts": prop("array", "capture.ScriptRule 数组")}, "scripts"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				rules, err := argObject[[]capture.ScriptRule](a, "scripts")
+				if err != nil {
+					return nil, err
+				}
+				if err := s.proxy.Scripts.Replace(rules); err != nil {
+					return nil, err
+				}
+				return s.proxy.Scripts.List(), nil
+			},
+		},
+		{
+			Name: "remove_script", Description: "按 ID 删除一条 JS 脚本规则", Mutates: true,
+			Schema: schema(map[string]controlProperty{"id": prop("string", "脚本规则 ID")}, "id"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				id, err := argString(a, "id")
+				if err != nil {
+					return nil, err
+				}
+				ok, err := s.proxy.Scripts.Remove(id)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"id": id, "removed": ok}, nil
+			},
+		},
+		{
+			Name: "set_script_enabled", Description: "启用或停用一条 JS 脚本规则", Mutates: true,
+			Schema: schema(map[string]controlProperty{
+				"id": prop("string", "脚本规则 ID"), "enabled": prop("boolean", "是否启用"),
+			}, "id", "enabled"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				id, err := argString(a, "id")
+				if err != nil {
+					return nil, err
+				}
+				on, err := argBool(a, "enabled", false)
+				if err != nil {
+					return nil, err
+				}
+				ok, err := s.proxy.Scripts.SetEnabled(id, on)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"id": id, "enabled": on, "found": ok}, nil
+			},
+		},
+		{
+			Name: "list_mocks", Description: "读取声明式 Mock 规则与累计命中数",
+			Schema: schema(nil),
+			Call: func(s *controlServer, _ map[string]json.RawMessage) (any, error) {
+				return map[string]any{
+					"count": len(s.proxy.Mocks.List()), "mocks": s.proxy.Mocks.List(),
+					"hits": s.proxy.Mocks.Hits(),
+				}, nil
+			},
+		},
+		{
+			Name: "set_mock", Description: "新增或更新一条声明式 Mock 规则", Mutates: true,
+			Schema: schema(map[string]controlProperty{"mock": prop("object", "capture.MockRule JSON")}, "mock"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				rule, err := argObject[capture.MockRule](a, "mock")
+				if err != nil {
+					return nil, err
+				}
+				out, err := s.proxy.Mocks.Upsert(rule)
+				if err != nil {
+					return nil, err
+				}
+				return out, nil
+			},
+		},
+		{
+			Name: "set_mocks", Description: "整体替换 Mock 规则列表（整体校验，失败不改动）", Mutates: true,
+			Schema: schema(map[string]controlProperty{"mocks": prop("array", "capture.MockRule 数组")}, "mocks"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				rules, err := argObject[[]capture.MockRule](a, "mocks")
+				if err != nil {
+					return nil, err
+				}
+				if err := s.proxy.Mocks.Replace(rules); err != nil {
+					return nil, err
+				}
+				return s.proxy.Mocks.List(), nil
+			},
+		},
+		{
+			Name: "remove_mock", Description: "按 ID 删除一条 Mock 规则", Mutates: true,
+			Schema: schema(map[string]controlProperty{"id": prop("string", "Mock 规则 ID")}, "id"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				id, err := argString(a, "id")
+				if err != nil {
+					return nil, err
+				}
+				ok, err := s.proxy.Mocks.Remove(id)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"id": id, "removed": ok}, nil
+			},
+		},
+		{
+			Name: "set_mock_enabled", Description: "启用或停用一条 Mock 规则", Mutates: true,
+			Schema: schema(map[string]controlProperty{
+				"id": prop("string", "Mock 规则 ID"), "enabled": prop("boolean", "是否启用"),
+			}, "id", "enabled"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				id, err := argString(a, "id")
+				if err != nil {
+					return nil, err
+				}
+				on, err := argBool(a, "enabled", false)
+				if err != nil {
+					return nil, err
+				}
+				ok, err := s.proxy.Mocks.SetEnabled(id, on)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"id": id, "enabled": on, "found": ok}, nil
+			},
+		},
+		{
+			Name: "mock_from_flow", Description: "把一条抓包会话的响应转成 Mock 规则", Mutates: true,
+			Schema: schema(map[string]controlProperty{
+				"id": prop("integer", "会话 #ID"), "name": prop("string", "规则名称"),
+			}, "id"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				r, err := mustRecord(s, a)
+				if err != nil {
+					return nil, err
+				}
+				name, err := argString(a, "name")
+				if err != nil {
+					return nil, err
+				}
+				out, err := s.proxy.Mocks.Upsert(capture.MockFromRecord(&r, name))
+				if err != nil {
+					return nil, err
+				}
+				return out, nil
+			},
+		},
+		{
+			Name: "build_postman", Description: "从抓包会话整理出 Postman v2.1 接口文档（返回集合 JSON）",
+			Schema: schema(map[string]controlProperty{
+				"name": prop("string", "集合名称"), "host": prop("string", "只整理包含该字符串的主机"),
+				"ids": prop("array", "会话 #ID 数组"), "include_static": prop("boolean", "保留静态资源"),
+				"raw_paths": prop("boolean", "不做路径参数化"), "max_examples": prop("integer", "每接口响应示例数"),
+			}),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				opts, err := postmanOptionsFromArgs(a)
+				if err != nil {
+					return nil, err
+				}
+				doc, st := capture.BuildPostmanCollection(s.store.Snapshot(), opts)
+				return map[string]any{"collection": doc, "summary": st}, nil
+			},
+		},
+		{
+			Name: "export_postman", Description: "把整理好的 Postman v2.1 接口文档写入文件", Mutates: true,
+			Schema: schema(map[string]controlProperty{
+				"path": prop("string", "输出文件路径"), "name": prop("string", "集合名称"),
+				"host": prop("string", "只整理包含该字符串的主机"),
+				"ids":  prop("array", "会话 #ID 数组"), "include_static": prop("boolean", "保留静态资源"),
+				"raw_paths": prop("boolean", "不做路径参数化"), "max_examples": prop("integer", "每接口响应示例数"),
+			}, "path"),
+			Call: func(s *controlServer, a map[string]json.RawMessage) (any, error) {
+				path, err := argString(a, "path")
+				if err != nil {
+					return nil, err
+				}
+				if strings.TrimSpace(path) == "" {
+					return nil, fmt.Errorf("参数 path 不能为空")
+				}
+				opts, err := postmanOptionsFromArgs(a)
+				if err != nil {
+					return nil, err
+				}
+				st, err := s.store.ExportPostman(path, opts)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"path": path, "summary": st}, nil
+			},
+		},
 	}
 }

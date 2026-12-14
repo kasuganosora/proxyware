@@ -45,6 +45,8 @@ type exportedSession struct {
 	MITM          bool     `json:"mitm,omitempty"`
 	ClientAddr    string   `json:"client_addr,omitempty"`
 	RuleHits      []string `json:"rule_hits,omitempty"`
+	ScriptHits    []string `json:"script_hits,omitempty"`
+	MockHit       string   `json:"mock_hit,omitempty"`
 	Breakpoint    string   `json:"breakpoint,omitempty"`
 	Tools         []string `json:"tools,omitempty"`
 	Note          string   `json:"note,omitempty"`
@@ -90,6 +92,8 @@ func toExported(r *Record) exportedSession {
 		MITM:          r.MITM,
 		ClientAddr:    r.ClientAddr,
 		RuleHits:      append([]string(nil), r.RuleHits...),
+		ScriptHits:    append([]string(nil), r.ScriptHits...),
+		MockHit:       r.MockHit,
 		Breakpoint:    r.Breakpoint,
 		Tools:         append([]string(nil), r.Tools...),
 		Note:          r.Note,

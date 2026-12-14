@@ -57,6 +57,11 @@ type extras struct {
 	tunBtn *widget.Button
 	// One-click network tools share the JSON kernel editor.
 	toolsBtn *widget.Button
+	// The code view hosts the API-document export and the scripting editor:
+	// both belong next to "Copy as ..." rather than in the already-full
+	// stats action grid.
+	postmanBtn   *widget.Button
+	scriptingBtn *widget.Button
 	// Configuration presets: one JSON editor for the whole ProxyConfig, plus
 	// file actions that make a preset portable across machines.
 	configBtn       *widget.Button
@@ -254,6 +259,13 @@ func (c *Controller) initExtras(parent appendable) {
 	e.tunBtn.OnClick(func() { c.openKernelEditor("tun") })
 	e.toolsBtn = widget.NewButton(tree, "网络工具", cfg)
 	e.toolsBtn.OnClick(func() { c.openKernelEditor("tools") })
+	e.postmanBtn = widget.NewButton(tree, "导出 Postman", cfg)
+	e.postmanBtn.OnClick(c.RunExportPostman)
+	e.scriptingBtn = widget.NewButton(tree, "脚本 / Mock", cfg)
+	e.scriptingBtn.OnClick(func() {
+		c.setView("stats")
+		c.openKernelEditor("scripting")
+	})
 	e.configBtn = widget.NewButton(tree, "配置集", cfg)
 	e.configBtn.OnClick(func() { c.openKernelEditor("config") })
 	e.configExportBtn = widget.NewButton(tree, "导出配置", cfg)
@@ -474,6 +486,7 @@ func (c *Controller) initExtras(parent appendable) {
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor,
 		e.kernelEditorInfo, e.kernelSave, e.kernelCancel,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
+		e.postmanBtn, e.scriptingBtn,
 		e.waterfall, e.waterfallInfo,
 		e.findInput, e.findNext, e.findPrev, e.findClear, e.findInfo,
 		e.splitter, e.ctxMenu, e.toast, e.durationLabel, e.sizeLabel,
@@ -1149,6 +1162,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
 		e.filterPresetBtn, e.upstreamBtn, e.tunBtn, e.proxyStateText,
 		e.codeEditor, e.codeInfo, e.codeLangBtn, e.copyCodeBtn,
+		e.postmanBtn, e.scriptingBtn,
 		e.waterfall, e.waterfallInfo,
 		e.findInput, e.findNext, e.findPrev, e.findClear, e.findInfo,
 		e.kernelStateText, e.kernelStateText2, e.kernelEditor, e.kernelEditorInfo,
@@ -1238,6 +1252,7 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 			// The compact JSON editor replaces the lower action rows so the
 			// same rectangle can host both kernel edit surfaces.
 			hide(e.annotateBtn, e.flushSaveBtn, e.caPEMBtn, e.throttleBtn, e.tagFilterBtn, e.toolsBtn,
+				e.postmanBtn, e.scriptingBtn,
 				e.configBtn, e.configExportBtn, e.configImportBtn, e.pinBtn, e.pinnedFilterBtn,
 				e.filterPresetBtn, e.upstreamBtn, e.tunBtn, e.proxyStateText,
 				e.kernelStateText, e.kernelStateText2)
@@ -1251,6 +1266,14 @@ func (c *Controller) placeExtras(w, h, leftW, dx, dw, detailY, detailH float32, 
 		c.set(e.codeInfo, dx, detailY, dw, 22)
 		c.set(e.codeLangBtn, dx, detailY+28, 128, 30)
 		c.set(e.copyCodeBtn, dx+136, detailY+28, 96, 30)
+		// Two 112pt actions follow the code buttons. On a narrow window the
+		// tail button is hidden rather than painted past the pane border.
+		if dw >= 472 {
+			c.set(e.postmanBtn, dx+240, detailY+28, 112, 30)
+			c.set(e.scriptingBtn, dx+360, detailY+28, 112, 30)
+		} else if dw >= 360 {
+			c.set(e.postmanBtn, dx+240, detailY+28, 112, 30)
+		}
 		c.set(e.codeEditor, dx, detailY+66, dw, detailH-66)
 		c.syncCodeEditorWidth()
 	case "waterfall":

@@ -48,6 +48,7 @@ const (
 	DefaultCSVFile     = "proxyware-sessions.csv"
 	DefaultReportFile  = "proxyware-report.md"
 	DefaultConfigFile  = "proxyware-config.json"
+	DefaultPostmanFile = "proxyware-api.postman_collection.json"
 )
 
 // Controller owns the widget tree and the view state. All widget access runs
@@ -167,6 +168,7 @@ type Controller struct {
 	csvFile     string
 	reportFile  string
 	configFile  string
+	postmanFile string
 
 	// ex owns the widgets added in features.go (tabs, context menu, toast,
 	// splitter, diff/stats/host views).
@@ -256,6 +258,7 @@ func buildController(tree *core.Tree, cfg *widget.Config, root widget.Widget,
 		sessionFile:  DefaultSessionFile, harFile: DefaultHARFile,
 		curlFile: DefaultCurlFile, csvFile: DefaultCSVFile,
 		reportFile: DefaultReportFile, configFile: DefaultConfigFile,
+		postmanFile:  DefaultPostmanFile,
 		htmlWarnings: f.warnings,
 	}
 
@@ -933,6 +936,31 @@ func (c *Controller) RunExportHAR() {
 		c.postMessage(fmt.Sprintf("已导出 HAR（%d 条会话）到 %s", n, path))
 	}()
 }
+
+// RunExportPostman turns the captured sessions into an API document. The
+// kernel owns the aggregation and redaction, so the GUI button and the CLI
+// -postman flag produce the same collection for the same session log.
+func (c *Controller) RunExportPostman() {
+	path := c.postmanFile
+	go func() {
+		st, err := c.store.ExportPostman(path, capture.PostmanOptions{})
+		if err != nil {
+			c.postMessage("导出 Postman 集合失败：" + err.Error())
+			return
+		}
+		c.postMessage(fmt.Sprintf("已导出 Postman 集合：%d 个接口 / %d 个分组 / %d 个响应示例（%s）",
+			st.Items, st.Folders, st.Examples, path))
+	}()
+}
+
+// SetPostmanFile points the document export button at a test-safe path.
+func (c *Controller) SetPostmanFile(path string) {
+	if strings.TrimSpace(path) != "" {
+		c.postmanFile = path
+	}
+}
+
+func (c *Controller) PostmanFile() string { return c.postmanFile }
 
 // RunImportJSON loads a session log written by RunExport (or auto-save).
 // Imported records get fresh IDs; the store's Changed signal drives refresh.

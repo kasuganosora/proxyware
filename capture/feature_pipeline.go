@@ -13,14 +13,30 @@ type featureShort struct {
 	resp *http.Response
 }
 
-// applyRequestFeatures runs ordered rules first, then a request breakpoint.
-// Rules can rewrite the outbound request or short-circuit it; the breakpoint
-// sees the post-rule request so the operator edits what will actually be sent.
+// applyRequestFeatures runs ordered rules, JS scripts and mocks first, then
+// a request breakpoint. Every layer sees the post-rule request so the
+// operator edits what will actually be sent. Scripts and mocks can
+// short-circuit the exchange with a synthesised response.
 func (p *Proxy) applyRequestFeatures(ex *exchange, out *http.Request, reqCapture []byte) *featureShort {
 	if p.Rules != nil {
 		resp, hits := p.Rules.apply(out, reqCapture)
 		ex.ruleHits = append(ex.ruleHits, hits...)
 		if resp != nil {
+			return &featureShort{resp: resp}
+		}
+	}
+	if p.Scripts != nil {
+		outcome := p.Scripts.applyRequest(out, reqCapture, ex.reqTrunc)
+		ex.scriptHits = append(ex.scriptHits, outcome.hits...)
+		ex.scriptResponse = append(ex.scriptResponse, outcome.response...)
+		if outcome.resp != nil {
+			return &featureShort{resp: outcome.resp}
+		}
+	}
+	if p.Mocks != nil {
+		resp, name := p.Mocks.Apply(out, reqCapture)
+		if resp != nil {
+			ex.mockHit = name
 			return &featureShort{resp: resp}
 		}
 	}
@@ -48,6 +64,17 @@ func (p *Proxy) applyResponseFeatures(ex *exchange, out *http.Request, resp *htt
 	// phase join the request-phase hits on the same session.
 	if p.Rules != nil {
 		ex.ruleHits = append(ex.ruleHits, p.Rules.ApplyResponse(out, resp)...)
+	}
+	// Scripts may edit status, headers or the body, or replace the reply via
+	// ctx.mock(). Only buffer a response when an onResponse hook could fire,
+	// and never allow a body rewrite of a truncated preview.
+	if p.Scripts != nil && (len(ex.scriptResponse) > 0 || p.Scripts.hasResponseScript(out)) {
+		preview, trunc, closer := responseScriptPreview(resp)
+		outcome := p.Scripts.applyResponse(out, resp, preview, !trunc, closer, ex.scriptResponse)
+		ex.scriptHits = append(ex.scriptHits, outcome.hits...)
+		if outcome.resp != nil {
+			return &featureShort{resp: outcome.resp}
+		}
 	}
 	p.applyResponseTools(ex, resp)
 	if p.Breakpoints == nil || !p.Breakpoints.hasResponseRule(out) {
