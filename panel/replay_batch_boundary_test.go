@@ -157,11 +157,24 @@ func TestReplayBatchButtonSendsEveryAttempt(t *testing.T) {
 	// Click the actual widget, not the action method: the button wiring is
 	// part of the GUI/kernel contract.
 	clickButton(t, c, c.rpBatch.ElementID())
+	// A replay session is added as a "..." placeholder before the request
+	// completes; under -race the origin can have seen all four hits while the
+	// last Complete() callback is still pending. Wait for the recorded
+	// statuses instead of treating hits==4 as a finished batch.
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if store.Len() >= 5 && hits.Load() == 4 {
-			break
+	batchComplete := func() bool {
+		recs := store.Snapshot()
+		if len(recs) < 5 || hits.Load() != 4 {
+			return false
 		}
+		for _, r := range recs[1:] {
+			if r.Status != "200" {
+				return false
+			}
+		}
+		return true
+	}
+	for time.Now().Before(deadline) && !batchComplete() {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if hits.Load() != 4 || store.Len() != 5 {

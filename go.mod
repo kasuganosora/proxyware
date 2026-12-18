@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/dop251/goja v0.0.0-20261212152308-d06156346660
 	github.com/gorilla/websocket v1.5.3
-	github.com/kasuganosora/ui v0.4.11
+	github.com/kasuganosora/ui v0.4.12
 	golang.org/x/net v0.51.0
 	golang.org/x/sys v0.41.0
 )

@@ -41,12 +41,14 @@ func uiVersionAtLeast(mod string, wantMajor, wantMinor, wantPatch int) bool {
 	return patch >= wantPatch
 }
 
-// The GUI renders through GoUI's rounded-rect SDF pipeline. v0.4.11 is the
+// The GUI renders through GoUI's rounded-rect SDF pipeline. v0.4.11 was the
 // first release where Metal and every fallback backend (GL, Vulkan, DX9,
 // DX11) share the same SDF body, outside-only AA band, 1px AA pad and
-// physical-pixel radii. Pinning the floor here stops a dependency tidy from
-// silently taking the GUI back to the pre-v0.4.11 shaders; the real-frame
-// tests in this package then still exercise the aligned Metal renderer.
+// physical-pixel radii; v0.4.12 brings the Godot embedding host's CPU
+// SoftwareBackend to the same contract, including real rounded backdrop blur.
+// Pinning the floor here stops a dependency tidy from silently taking the GUI
+// back to older shaders; the real-frame tests in this package then still
+// exercise the aligned Metal renderer.
 func TestGoUIVersionIncludesMetalAlignedSDF(t *testing.T) {
 	mod, err := os.ReadFile("../go.mod")
 	if err != nil {
@@ -56,8 +58,8 @@ func TestGoUIVersionIncludesMetalAlignedSDF(t *testing.T) {
 	if !ok {
 		t.Fatal("go.mod has no parseable github.com/kasuganosora/ui requirement")
 	}
-	if !uiVersionAtLeast(string(mod), 0, 4, 11) {
-		t.Errorf("ui %d.%d.%d predates the Metal-aligned SDF (need >= 0.4.11)", major, minor, patch)
+	if !uiVersionAtLeast(string(mod), 0, 4, 12) {
+		t.Errorf("ui %d.%d.%d predates the Metal-aligned SDF (need >= 0.4.12)", major, minor, patch)
 	}
 
 	sum, err := os.ReadFile("../go.sum")
@@ -70,7 +72,7 @@ func TestGoUIVersionIncludesMetalAlignedSDF(t *testing.T) {
 }
 
 // TestUIVersionFloorRejectsOldShaders proves the floor above is real: the
-// version proxyware used before this alignment (v0.4.6) must be rejected.
+// versions predating the full backend alignment must be rejected.
 func TestUIVersionFloorRejectsOldShaders(t *testing.T) {
 	cases := []struct {
 		version string
@@ -78,17 +80,18 @@ func TestUIVersionFloorRejectsOldShaders(t *testing.T) {
 	}{
 		{"v0.4.6", false},
 		{"v0.4.10", false},
-		{"v0.4.11", true},
+		{"v0.4.11", false},
+		{"v0.4.12", true},
 		{"v0.5.0", true},
 		{"v1.0.0", true},
 	}
 	for _, c := range cases {
 		mod := "module proxyware\n\nrequire (\n\tgithub.com/kasuganosora/ui " + c.version + "\n)\n"
-		if got := uiVersionAtLeast(mod, 0, 4, 11); got != c.want {
+		if got := uiVersionAtLeast(mod, 0, 4, 12); got != c.want {
 			t.Errorf("ui %s: atLeast = %v, want %v", c.version, got, c.want)
 		}
 	}
-	if uiVersionAtLeast("module proxyware\n", 0, 4, 11) {
+	if uiVersionAtLeast("module proxyware\n", 0, 4, 12) {
 		t.Error("a go.mod without the ui requirement must not pass the floor")
 	}
 }
